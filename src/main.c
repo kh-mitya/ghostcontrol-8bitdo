@@ -26,6 +26,9 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -44,6 +47,7 @@
 #include "shortcut.h"
 
 #define VERSION   "ghostcontrol-8bitdo v0.4"
+#define PROC_NAME "gc-8bitdo.elf"     /* in the process list; at most 19 chars */
 #define DATA_DIR  "/data/ghostpad"
 #define LOG_PATH  DATA_DIR "/ghostcontrol-8bitdo.log"
 #define LOCK_PATH DATA_DIR "/gc_main.pid"   /* same lock as GhostControl 1.x */
@@ -87,6 +91,24 @@ static long now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Payload Manager streams the ELF to elfldr without a file name, so the
+ * process is listed as "payload.elf". The list shows the name of one of its
+ * threads, and a new thread does not take its creator's name: name them all,
+ * including those the system libraries started. */
+static void name_threads(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID | KERN_PROC_INC_THREAD, getpid()};
+    struct kinfo_proc kp[16];
+    size_t size = sizeof(kp);
+    syscall(SYS_thr_set_name, -1, PROC_NAME);
+    if (sysctl(mib, 4, kp, &size, NULL, 0) != 0) return;
+    for (uint8_t *p = (uint8_t *)kp; p + sizeof(kp[0]) <= (uint8_t *)kp + size; ) {
+        const struct kinfo_proc *k = (const struct kinfo_proc *)p;
+        if (k->ki_structsize <= 0) break;
+        syscall(SYS_thr_set_name, k->ki_tid, PROC_NAME);
+        p += k->ki_structsize;
+    }
 }
 
 /* Sleep in short steps, answering the mapping page meanwhile; returns 1 once
@@ -708,6 +730,7 @@ int main(void) {
     sceUserServiceInitialize(NULL);
     int r1 = scePadInit(), r2 = scePadSetProcessPrivilege(1);
     if (r1 || r2) gc_log("scePadInit 0x%08x, privilege 0x%08x", (unsigned)r1, (unsigned)r2);
+    name_threads();                        /* after the libraries started theirs */
     if (web_start(WEB_PORT) != 0)
         gc_log("mapping page: port %d busy (errno %d), retrying", WEB_PORT, errno);
     int sc = shortcut_install();
