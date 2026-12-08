@@ -5,7 +5,7 @@
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-PS5%20payload-003791)
 ![Tested](https://img.shields.io/badge/tested-PS5%20Slim%20FW%2012.60-success)
-![Version](https://img.shields.io/badge/version-0.4-informational)
+![Version](https://img.shields.io/badge/version-0.5-informational)
 
 A lightweight rework of [GhostControl](https://github.com/StonedModder/Ghostcontrol-PS5-USB-Controller-Patcher) by StonedModder.
 It was built mainly for one setup, an **Xbox Elite Series 2 on the 8BitDo USB Adapter 2**, and is meant to be
@@ -40,7 +40,8 @@ own browser, with profiles you switch from the controller.
 - **Up to 4 controllers at once**, in any mix.
 - **Users are assigned as for a DualSense:**
   - the first controller goes straight to the user at the screen;
-  - every further one gets the console's own *"Who is using this controller?"* dialog.
+  - every further one gets the console's own *"Who is using this controller?"* dialog;
+  - when its user signs out, the pad goes with them and the controller is back to *found*: a press makes the pad again, and the console asks who is using it (or shows the user list on the sign-in screen). Switch User and a sign-in from the controller are followed.
 - **Hot-plug**: plug, unplug or swap controllers at any time; rest mode is handled too. Each controller's pad is removed cleanly when it goes away.
 - **Button mapper** in the console's browser, opened from a **Media** tile: remap every button, sticks and triggers, light or dark page.
 - **Shared profiles** with symbol names (Bolt, Leaf, Drop, …); each controller remembers its own, and **Xbox + RB / LB** switches them in game.
@@ -128,11 +129,11 @@ From a phone or a computer on the same network: `http://<ps5-ip>:8096/`.
 
 You need a jailbroken PS5 with a payload loader. Developed and tested on a **PS5 Slim, FW 12.60, kstuff-lite, Payload Manager 0.6.3**.
 
-1. Download `GC_v0.4_8bitdo.elf` from [Releases](../../releases). Keep the file name: Payload Manager reads it and shows the payload as **GC 8bitdo**, version **v0.4**.
+1. Download `GC_v0.5_8bitdo.elf` from [Releases](../../releases). Keep the file name: Payload Manager reads it and shows the payload as **GC 8bitdo**, version **v0.5**.
 2. Load it like any other payload:
    - **Payload Manager:** upload the ELF on its web page (port 8084) and start it from the list;
-   - **ELF loader** (port 9021): `nc -q0 <ps5-ip> 9021 < GC_v0.4_8bitdo.elf`.
-3. The notification *"ghostcontrol-8bitdo v0.4 started"* appears, and on the first start a *GhostControl 8BitDo* tile appears in **Media**.
+   - **ELF loader** (port 9021): `nc -q0 <ps5-ip> 9021 < GC_v0.5_8bitdo.elf`.
+3. The notification *"ghostcontrol-8bitdo v0.5 started"* appears, and on the first start a *GhostControl 8BitDo* tile appears in **Media**.
 
 The payload keeps running until the console reboots. Add it to your loader's autoload if you want it on every boot.
 
@@ -159,7 +160,8 @@ Each further controller opens the console's *"Who is using this controller?"* di
 ### Stop / update
 
 Launch the payload again: the new copy asks the running one to release the controllers and takes over. You can also
-create the file `/data/ghostpad/stop`.
+press **Kill process** at the bottom of the mapping page, or create the file `/data/ghostpad/stop`. Power-off, restart
+and rest mode release the controllers by themselves.
 
 > ⚠️ **Do not kill the process** from a task manager. Killing it in the middle of a USB transfer can crash the console.
 
@@ -198,6 +200,13 @@ This project started from GhostControl 1.x (StonedModder). That version was firs
 
 - The mapper page, shared profiles, Xbox + RB / LB profile switch, Media tile (see [Mapper and profiles](#mapper-and-profiles)).
 
+### Added in 0.5
+
+- Pads follow sign-in and sign-out: a signed-out user's pad no longer keeps working on the sign-in screen.
+- Power-off, restart and rest mode release the controllers cleanly.
+- **Kill process** button on the mapping page.
+- The process shows as `gc-8bitdo.elf` in process lists; log lines carry the time.
+
 ### Removed (on purpose)
 
 - The XInput (Xbox 360) protocol.
@@ -226,8 +235,9 @@ That took the code from ~5000 lines to ~1100 and the ELF from 327 KB to 154 KB (
 5. **Pad and user.** The virtual pad is created on the first button press, so any dialog it raises has a live controller to answer it.
    - Its id is taken from `/dev/klog`.
    - The first controller is bound to the foreground user with `sceMbusBindDeviceWithUserId`, called inside SceShellUI.
+   - The signed-in users are read once a second (`sceUserServiceGetLoginUserIdList`, plus the sign-in/out events); a pad whose user signed out is deleted, and made again on the next press.
 6. **Page.** A small HTTP server on port 8096 is served from the same loop between reports (a slow client can hold it 40 ms at most). The tile in Media is a title with only a `param.json` (deeplink to the page) and an icon, registered with `sceAppInstUtil`.
-7. **Release.** On disconnect or stop: cancel the transfer, close the endpoints, give USB back, delete the pad.
+7. **Release.** On disconnect, stop, power-off or rest mode (`SceSystemStateMgrInfo`): cancel the transfer, close the endpoints, give USB back, delete the pad.
 
 | File | Purpose |
 |---|---|
@@ -236,6 +246,7 @@ That took the code from ~5000 lines to ~1100 and the ELF from 327 KB to 154 KB (
 | `src/gip_pad.c` | Xbox One / Series USB protocol (GIP), following Linux `xpad` |
 | `src/usb_guard.c` | read-only, fail-closed device identification |
 | `src/shellui_bind.c` | binds a virtual pad to a user |
+| `src/users.c` | which pad follows a sign-in or sign-out (host-tested: `make test`) |
 | `src/mapper.c` | profiles: mapping, sticks, triggers, combos, text format |
 | `src/web.c`, `assets/index.html` | the mapping page and its HTTP API |
 | `src/shortcut.c`, `assets/icon0.png` | the Media tile |
@@ -261,6 +272,7 @@ Requires the [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk).
 export PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk
 make                        # → ghostcontrol-8bitdo.elf
 make send PS5_HOST=<ip>     # optional: send to an ELF loader on port 9021
+make test                   # host test of the sign-in/out logic (cc, no console)
 ```
 
 ## Credits and license
