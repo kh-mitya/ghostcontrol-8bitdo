@@ -26,7 +26,7 @@ h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: v
 h2:first-child { margin-top: 0; }
 
 /* layout */
-.side { position: fixed; left: 0; top: 0; bottom: 0; width: 330px; background: var(--side); padding: 24px 22px 90px; overflow-y: auto; }
+.side { position: fixed; left: 0; top: 0; bottom: 0; width: 330px; background: var(--side); padding: 24px 22px 150px; overflow-y: auto; }
 .main { margin-left: 330px; padding: 24px 30px 110px; }
 .bar { position: fixed; left: 330px; right: 0; bottom: 0; height: 76px; background: var(--card); border-top: 1px solid var(--line);
   display: flex; align-items: center; gap: 10px; padding: 0 30px; }
@@ -107,6 +107,9 @@ h2:first-child { margin-top: 0; }
 /* bottom of the sidebar; .side keeps room for it */
 .kill { position: fixed; left: 22px; bottom: 22px; width: 286px; z-index: 4; padding: 12px 20px; border-radius: 999px; border: 0;
   background: #d42a3c; color: #fff; font-weight: 700; box-shadow: 0 4px 14px #0004; }
+.savelog { position: fixed; left: 22px; bottom: 80px; width: 286px; z-index: 4; padding: 12px 20px; border-radius: 999px;
+  box-sizing: border-box; text-align: center; text-decoration: none; background: var(--card); color: var(--tx);
+  border: 1px solid var(--line); font-weight: 700; box-shadow: 0 4px 14px #0002; }
 .dlg.killed { width: min(440px, 94vw); text-align: center; }
 .dlg.killed h3 { justify-content: center; color: var(--err); }
 
@@ -188,6 +191,7 @@ h2:first-child { margin-top: 0; }
   <button class="btn" id="saveNew">Save as new profile</button>
   <button class="btn pri" id="apply">Apply</button>
 </div>
+<a class="savelog" href="/log" download="ghostcontrol-8bitdo-log.txt">Save log</a>
 <button class="kill" id="kill">Kill process</button>
 
 <script>

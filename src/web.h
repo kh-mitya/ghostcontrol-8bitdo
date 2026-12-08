@@ -24,6 +24,10 @@ int gc_profile_rename(const char *from, const char *to);
 /* profile NULL / nintendo -1 = leave as is. */
 int gc_controller_set(int slot, const char *id, const char *profile, int nintendo);
 
+/* The log for the page's "Save log": the end of the previous run's log and
+ * of this one's (at most cap / 2 bytes each). Returns the length. */
+size_t gc_log_snapshot(char *buf, size_t cap);
+
 /* Asks the main loop to release the controllers and exit. */
 void gc_stop(void);
 

@@ -171,6 +171,9 @@ static void serve(int c) {
         if (gc_controller_set(slot, id, profile[0] ? profile : NULL, nintendo) != 0)
             respond(c, 409, "text/plain", "controller changed", 18);
         else respond(c, 200, "text/plain", "ok", 2);
+    } else if (!post && strcmp(path, "/log") == 0) {
+        static char log[64 * 1024];   /* small enough to send in a few ms */
+        respond(c, 200, "text/plain; charset=utf-8", log, gc_log_snapshot(log, sizeof(log)));
     } else if (post && strcmp(path, "/kill") == 0) {
         respond(c, 200, "text/plain", "stopping", 8);
         gc_stop();

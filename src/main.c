@@ -50,6 +50,7 @@
 #define PROC_NAME "gc-8bitdo.elf"     /* in the process list; at most 19 chars */
 #define DATA_DIR  "/data/ghostpad"
 #define LOG_PATH  DATA_DIR "/ghostcontrol-8bitdo.log"
+#define LOG_MAX   (1024 * 1024)            /* bytes per run; the previous run is in .log.prev */
 #define LOCK_PATH DATA_DIR "/gc_main.pid"   /* same lock as GhostControl 1.x */
 #define STOP_PATH DATA_DIR "/stop"
 #define PROFILES_DIR DATA_DIR "/profiles"
@@ -84,7 +85,37 @@ static void gc_log(const char *fmt, ...) {
     n += k;
     if (n > (int)sizeof(buf) - 2) n = sizeof(buf) - 2;
     buf[n++] = '\n';
+    /* A cap, whatever goes wrong: a run never fills the disk with its log
+     * (a normal evening's run is a few KB). */
+    static size_t written;
+    if (written > LOG_MAX) return;
+    written += (size_t)n;
+    if (written > LOG_MAX) { static const char full[] = "log full: nothing more is written until the next start\n";
+        write(g_log_fd, full, sizeof(full) - 1); return; }
     write(g_log_fd, buf, (size_t)n);
+}
+
+/* Appends the last `cap` bytes of a file, from a line start; returns the new length. */
+static size_t tail_into(const char *path, char *buf, size_t len, size_t cap) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return len;
+    off_t end = lseek(fd, 0, SEEK_END), from = end > (off_t)cap ? end - (off_t)cap : 0;
+    ssize_t r = pread(fd, buf + len, (size_t)(end - from), from);
+    close(fd);
+    if (r <= 0) return len;
+    size_t skip = 0;
+    if (from > 0) while (skip < (size_t)r && buf[len + skip++] != '\n') {}   /* drop a cut first line */
+    memmove(buf + len, buf + len + skip, (size_t)r - skip);
+    return len + (size_t)r - skip;
+}
+
+size_t gc_log_snapshot(char *buf, size_t cap) {
+    static const char prev[] = "==== previous run ====\n", cur[] = "==== this run ====\n";
+    size_t half = (cap - sizeof(prev) - sizeof(cur)) / 2, n = 0;
+    memcpy(buf, prev, sizeof(prev) - 1); n = sizeof(prev) - 1;
+    n = tail_into(LOG_PATH ".prev", buf, n, half);
+    memcpy(buf + n, cur, sizeof(cur) - 1); n += sizeof(cur) - 1;
+    return tail_into(LOG_PATH, buf, n, half);
 }
 
 static void notify(const char *text) {

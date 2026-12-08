@@ -173,7 +173,7 @@ and rest mode release the controllers by themselves.
 
 > ⚠️ **Do not kill the process** from a task manager. Killing it in the middle of a USB transfer can crash the console.
 
-The log is in `/data/ghostpad/ghostcontrol-8bitdo.log`; the previous run is in `.log.prev`.
+The log is in `/data/ghostpad/ghostcontrol-8bitdo.log` (at most 1 MB per run); the previous run is in `.log.prev`. **Save log** on the mapping page shows both.
 
 ## What changed compared to GhostControl
 
@@ -216,7 +216,7 @@ This project started from GhostControl 1.x (StonedModder). That version was firs
 - Works like a DualSense: the Xbox button turns the pad on, as PS does; a new pad belongs to nobody and the console decides who gets it.
 - No hook into a system process: the bind from inside SceShellUI (ptrace) is removed; the owner is only read from the console's controller bus.
 - Power-off, restart and rest mode release the controllers cleanly.
-- **Kill process** button on the mapping page.
+- **Save log** and **Kill process** buttons on the mapping page; the log is capped at 1 MB per run.
 - A Payload Manager source: install and update from the manager's catalog.
 - The process shows as `gc-8bitdo.elf` in process lists; log lines carry the time.
 
