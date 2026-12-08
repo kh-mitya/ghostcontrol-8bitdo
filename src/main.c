@@ -385,7 +385,7 @@ static void inject(struct slot *s, long now) {
     s->last_inject = now;
 }
 
-/* Deletes the pad, keeps the controller: back to "found", the next press
+/* Deletes the pad, keeps the controller: back to "found", the Xbox button
  * makes the pad again. */
 static void pad_drop(struct slot *s) {
     pad_delete(s);
@@ -451,7 +451,7 @@ static void power_tick(long now) {
  *   - its owner signed out (owner now nobody): dropped too;
  *   - a new owner (the "who is using" dialog, Change user, a PS long press):
  *     recorded.
- * Dropped = back to "found": the next press makes a new pad. A pad is left
+ * Dropped = back to "found": the Xbox button makes a new pad. A pad is left
  * alone for its first 3 s, while the bus may not know it yet, and turned
  * off / gone must be read twice in a row. */
 static void owners_tick(long now) {
@@ -592,7 +592,7 @@ static int slot_open(struct slot *s, const char *path) {
     gc_log("%s: %s %04x:%04x open, id %s, profile %s", path, kind_name(id.kind), id.vid, id.pid,
            s->ident, s->profile);
     char msg[96];
-    snprintf(msg, sizeof(msg), VERSION ": controller %d (%s) found, press any button",
+    snprintf(msg, sizeof(msg), VERSION ": controller %d (%s) found, press the Xbox button",
              (int)(s - g_slots) + 1, kind_name(id.kind));
     notify(msg);
     return 0;
@@ -632,10 +632,12 @@ static void scan(void) {
     if (dir) closedir(dir);
 }
 
-/* The pad appears with the first button press, so a dialog it may raise
- * always has a live controller to answer it. */
+/* The pad appears when the Xbox button is pressed, as a DualSense turns on
+ * with PS: other buttons do nothing until then, so a pad turned off or left
+ * by its user stays off. The dialog it raises has a live controller to
+ * answer it. */
 static void maybe_create_pad(struct slot *s, long now) {
-    if ((!s->in.buttons && s->in.lt < 128 && s->in.rt < 128) || g_pad_lost || now < s->retry_at) return;
+    if (!(s->in.buttons & GI_BIT(GI_XBOX)) || g_pad_lost || now < s->retry_at) return;
     if (now < g_dialog_until) return;      /* one console dialog at a time */
     if (pad_create(s) != 0) { s->retry_at = now_ms() + 10000; return; }
     long after = now_ms();

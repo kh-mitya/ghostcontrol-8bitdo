@@ -296,12 +296,12 @@ function renderPads() {
   var box = $("pads"); box.innerHTML = "";
   if (!ctls.length) {
     box.appendChild(el("div", "empty", "No controller yet. Plug one in, or switch the 8BitDo adapter to Switch mode " +
-      "(<b>View + LB</b> for 3 seconds), then press any button."));
+      "(<b>View + LB</b> for 3 seconds), then press the Xbox button."));
   }
   ctls.forEach(function (c) {
     var b = el("button", "pad" + (sameCtl(c, ctl) ? " on" : ""));
     b.innerHTML = '<span class="num">' + c.slot + "</span><div>" + ctlName(c) + "<small>" + sym(c.profile) + c.profile +
-      (c.pad ? "" : " · press a button to start") + "</small></div>";
+      (c.pad ? "" : " · press Xbox to start") + "</small></div>";
     b.onclick = function () { choose(c); };
     box.appendChild(b);
   });
