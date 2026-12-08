@@ -583,6 +583,12 @@ static void owners_tick(long now) {
         }
         s->gone = 0;
         int32_t o = valid_user((int32_t)owner) ? (int32_t)owner : -1;
+        if (o == -1 && s->user != -1) {   /* its owner signed out before we saw them take it */
+            gc_log("%s: the console took the pad from user 0x%x: pad released", s->path, (unsigned)s->user);
+            pad_drop(s);
+            s->released = 1;
+            continue;
+        }
         if (o != s->user) {
             gc_log("%s: the console has the pad with user 0x%x (was 0x%x)", s->path, (unsigned)o, (unsigned)s->user);
             s->user = o;
