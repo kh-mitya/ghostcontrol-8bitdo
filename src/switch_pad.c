@@ -1,4 +1,6 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Switch Pro protocol over USB, as the 8BitDo adapter speaks it in Switch
+ * mode: the 80 02 / 80 04 handshake, then full (0x30) or simple reports. */
 #include "switch_pad.h"
 #include "usb_io.h"
 #include <errno.h>

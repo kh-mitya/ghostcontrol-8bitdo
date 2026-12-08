@@ -1,4 +1,6 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Wired Xbox One / Series pads (GIP over USB), after Linux drivers/input/
+ * joystick/xpad.c: power the pad on, then parse its input reports. */
 #include "gip_pad.h"
 #include "usb_io.h"
 #include <string.h>
@@ -9,6 +11,7 @@
 #define GIP_CMD_INPUT       0x20
 #define GIP_OPT_ACK_INTERNAL 0x30
 
+/* Sends a command with the next sequence number in byte 2. */
 static void send_seq(int fd, struct usb_fs_endpoint *eps, struct gip_state *g,
                      const uint8_t *pkt, uint32_t len) {
     uint8_t b[16];
@@ -17,6 +20,8 @@ static void send_seq(int fd, struct usb_fs_endpoint *eps, struct gip_state *g,
     usb_send(fd, eps, b, len);
 }
 
+/* The init sequence xpad sends; the Guide button is ignored for 1 s so a
+ * press that powered the pad on is not taken as input. */
 void gip_start(int fd, struct usb_fs_endpoint *eps, struct gip_state *g, long now) {
     static const uint8_t power_on[] = { GIP_CMD_POWER, 0x20, 0, 0x01, 0x00 };
     /* Xbox One S and Elite 2 after Bluetooth use (xpad). */
@@ -33,17 +38,20 @@ void gip_start(int fd, struct usb_fs_endpoint *eps, struct gip_state *g, long no
     g->guide_armed = now + 1000;
 }
 
+/* Signed 16-bit stick axis -> 0..255, 128 = centre. */
 static uint8_t axis(const uint8_t *p) {
     int16_t v = (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
     return (uint8_t)((v + 32768) >> 8);
 }
 
+/* 10-bit trigger -> 0..255. */
 static uint8_t trigger(const uint8_t *p) {
     unsigned v = (unsigned)p[0] | ((unsigned)p[1] << 8);
     if (v > 1023) v = 1023;
     return (uint8_t)(v * 255u / 1023u);
 }
 
+/* Input report (0x20) -> buttons, triggers, sticks. */
 static void parse_input(const uint8_t *b, uint32_t len, const struct gip_state *g, struct gc_input *o) {
     uint8_t b4 = b[4], b5 = b[5];
     uint32_t btn = 0;
@@ -74,6 +82,7 @@ static void parse_input(const uint8_t *b, uint32_t len, const struct gip_state *
     o->ry = (uint8_t)(255u - axis(b + 16));
 }
 
+/* 1 when the state changed, 0 for anything else. */
 int gip_handle_packet(int fd, struct usb_fs_endpoint *eps, const uint8_t *buf,
                       uint32_t len, struct gip_state *g, struct gc_input *state, long now) {
     if (len < 4) return 0;

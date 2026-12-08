@@ -1,4 +1,8 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * The mapping page: a tiny HTTP server on WEB_PORT, polled from the main
+ * loop between controller reports (never a thread of its own). Serves the
+ * page built into the ELF and a few GET/POST calls for profiles,
+ * controllers and Kill. */
 #include "web.h"
 #include "mapper.h"
 #include <errno.h>
@@ -23,11 +27,14 @@
     extern const char name[];                                               \
     extern const size_t name##_size;
 
+/* Copies a file into .rodata at build time: name[] and name_size. */
 INCASSET(web_index_html, "assets/index.html");
 
-static int g_listen = -1, g_port;
+static int g_listen = -1, g_port;   /* listening socket, -1 = port still busy */
 static struct timespec g_retry_at;
 
+/* Non-blocking listener on every interface: the page is opened from the
+ * console's browser (127.0.0.1) or from a phone on the LAN. */
 static int listen_on(int port) {
     int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) return -1;
@@ -44,12 +51,14 @@ static int listen_on(int port) {
     return 0;
 }
 
+/* -1 when the port is busy; web_poll keeps trying. */
 int web_start(int port) {
     g_port = port;
     clock_gettime(CLOCK_MONOTONIC, &g_retry_at);
     return listen_on(port);
 }
 
+/* Sends everything or gives up quietly: the client may have gone. */
 static void send_all(int c, const char *p, size_t n) {
     while (n > 0) {
         ssize_t w = send(c, p, n, 0);
@@ -58,6 +67,7 @@ static void send_all(int c, const char *p, size_t n) {
     }
 }
 
+/* One answer per connection (Connection: close), never cached. */
 static void respond(int c, int code, const char *type, const char *body, size_t len) {
     char head[256];
     int n = snprintf(head, sizeof(head),
@@ -82,6 +92,7 @@ static void param(const char *query, const char *key, char *out, size_t size) {
     }
 }
 
+/* Reads one request and answers it; the routes are below. */
 static void serve(int c) {
     static char req[12288];
     static char out[8192];
@@ -168,6 +179,7 @@ static void serve(int c) {
     }
 }
 
+/* Waits up to timeout_ms for a client and serves it. */
 void web_poll(int timeout_ms) {
     if (g_listen < 0) {
         /* The port can stay taken for a while after the previous instance

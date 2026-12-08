@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * The "GhostControl 8BitDo" tile in Media: a title folder holding only a
+ * param.json (a deeplink to the mapping page) and an icon, registered with
+ * sceAppInstUtil. Nothing is installed but those two files. */
 #include "shortcut.h"
 #include "web.h"
 #include <errno.h>
@@ -42,6 +45,7 @@ extern int sceAppInstUtilInitialize(void);
 extern int sceAppInstUtilTerminate(void);
 extern int sceAppInstUtilAppInstallAll(void *);
 
+/* 1 when the file on disk holds exactly these bytes. */
 static int same(const char *path, const void *data, size_t size) {
     struct stat st;
     if (stat(path, &st) != 0 || (size_t)st.st_size != size) return 0;
@@ -54,6 +58,7 @@ static int same(const char *path, const void *data, size_t size) {
     return ok;
 }
 
+/* Whole file in one write; 0 on success. */
 static int write_file(const char *path, const void *data, size_t size) {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return -1;

@@ -1,4 +1,6 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Which USB device is a controller we drive, read from its descriptors
+ * only (nothing is sent to it); anything unexpected is refused. */
 #include "usb_guard.h"
 #include <dev/usb/usb.h>
 #include <dev/usb/usb_ioctl.h>

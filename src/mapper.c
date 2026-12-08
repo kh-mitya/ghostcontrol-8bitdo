@@ -1,4 +1,6 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Profiles: Xbox-position input -> DualSense data (buttons, dead zones,
+ * inversion, triggers, combos) and the profile text format; see mapper.h. */
 #include "mapper.h"
 #include <fcntl.h>
 #include <strings.h>

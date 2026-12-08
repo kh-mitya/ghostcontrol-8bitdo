@@ -24,7 +24,7 @@ struct users_events {
 
 struct users_pad {
     int exists;               /* a virtual pad is up */
-    int32_t user;             /* the user we bound it to or saw it take, -1 = unknown */
+    int32_t user;             /* its owner as last seen (bus or sign-in), -1 = unknown */
     int with_users;           /* made while someone was signed in */
 };
 

@@ -153,11 +153,11 @@ struct slot {
     struct gc_input in;              /* latest controller state */
     int have_state;
     int pad;                         /* virtual pad handle, -1 = none */
-    int32_t user;                    /* bound user, -1 = the console asks */
+    int32_t user;                    /* its owner (bus or sign-in), -1 = nobody yet */
     int with_users;                  /* the pad was made while someone was signed in */
     uint64_t dev;                    /* the pad's id on the console's bus */
-    long made_at;
-    int gone;                        /* bus reads that found no such device, in a row */
+    long made_at;                    /* the bus is not asked about a pad younger than 3 s */
+    int gone;                        /* bus reads in a row: turned off or no such device */
     int32_t insert_rc; int insert_logs;   /* last InsertData answer, for the log */
     long last_rx, last_inject, retry_at;
     struct gc_combo combo;
@@ -176,7 +176,7 @@ static struct slot g_slots[MAX_SLOTS];
  * made: a pad with an unknown id takes no input, cannot be deleted, and
  * leaves a "who is using this controller" dialog nothing can answer. */
 static int g_pad_lost;       /* a pad exists whose id we never learned */
-static long g_dialog_until;  /* an unbound pad's dialog may still be open */
+static long g_dialog_until;  /* a new pad's "who is using" dialog may still be open */
 
 static int klog_open(void) {
     for (int i = 0; i < 50; i++) {                       /* busy: up to 5 s */
@@ -329,7 +329,7 @@ static void pad_delete(struct slot *s) {
     }
     gc_log("%s: pad deleted (0x%08x)", s->path, (unsigned)r);
     s->pad = -1;
-    if (!g_stop && !g_sleeping) {          /* unplugged or its user signed out */
+    if (!g_stop && !g_sleeping) {          /* unplugged, turned off, or its user signed out */
         char msg[96];
         snprintf(msg, sizeof(msg), VERSION ": controller %d disconnected", (int)(s - g_slots) + 1);
         notify(msg);
@@ -463,7 +463,8 @@ static void pad_drop(struct slot *s) {
     s->have_state = 0;
 }
 
-/* Carries out what users_plan decided for the pads. */
+/* Once a second (at once before a new pad): reads who is signed in and
+ * carries out what users_plan decided for the pads. */
 static void users_tick(long now, int force) {
     if (now - g_users_at < (force ? 100 : 1000)) return;   /* forced: before a new pad */
     g_users_at = now;

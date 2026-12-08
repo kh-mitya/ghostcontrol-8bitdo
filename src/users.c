@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Pure sign-in/out logic, see users.h; host-tested by tools/users_test.c. */
 #include "users.h"
 
 static int valid(int32_t u) { return u != -1 && u != 0; }
@@ -29,6 +30,9 @@ static int newcomers(const struct users_state *prev, const struct users_state *c
     return n;
 }
 
+/* Per pad: its owner left -> release; Switch User from it -> adopt the new
+ * user; a pad of unknown owner -> released when anyone leaves, adopted by
+ * the only newcomer. */
 void users_plan(const struct users_state *prev, const struct users_state *cur,
                 const struct users_events *ev, const struct users_pad pads[USERS_PADS],
                 struct users_action out[USERS_PADS]) {

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * The console's controller bus (libSceMbus), read-only: who owns a pad, and
- * whether the console still has it at all ("Turn off" in the controller
- * menu removes it there, while the virtual pad itself lives on). */
+ * The console's controller bus (libSceMbus), read-only: who owns a pad and
+ * whether it was turned off in the controller menu. "Turn off" leaves our
+ * virtual pad alive and on the bus; only the bus tells it apart. */
 #pragma once
 #include <stdint.h>
 
