@@ -202,9 +202,11 @@ This project started from GhostControl 1.x (StonedModder). That version was firs
 
 ### Added in 0.5
 
-- Pads follow sign-in and sign-out: a signed-out user's pad no longer keeps working on the sign-in screen.
-- A new pad belongs to nobody and the console asks who is using it, as for a DualSense; "Turn off" and "Change user" in the controller menu are followed.
-- No more binding from inside SceShellUI (ptrace into a system process): the owner is read from the console's controller bus.
+- Fixed: a signed-out user's pad no longer keeps working on the sign-in screen.
+- Fixed: "Turn off" in the controller menu really turns the pad off.
+- Fixed: a pad taken by another user (PS long press, "Change user") no longer freezes when that user signs out.
+- Works like a DualSense: the Xbox button turns the pad on, as PS does; a new pad belongs to nobody and the console decides who gets it.
+- No hook into a system process: the bind from inside SceShellUI (ptrace) is removed; the owner is only read from the console's controller bus.
 - Power-off, restart and rest mode release the controllers cleanly.
 - **Kill process** button on the mapping page.
 - The process shows as `gc-8bitdo.elf` in process lists; log lines carry the time.
