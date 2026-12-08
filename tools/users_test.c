@@ -47,13 +47,6 @@ static void expect(const char *name, struct users_state prev, struct users_state
     if (!ok) fails++;
 }
 
-static void pick(const char *name, struct users_state cur, int fg, int initial, int others, int want) {
-    int got = users_pick(&cur, fg, initial, others, 0);
-    runs++;
-    printf("%s %-62s -> 0x%08x\n", got == want ? "ok  " : "FAIL", name, (unsigned)got);
-    if (got != want) fails++;
-}
-
 int main(void) {
     const enum users_act K = USERS_KEEP, R = USERS_RELEASE, D = USERS_ADOPT;
     struct users_events none = {0}, out_in_a = {0}, out_a = {0};
@@ -119,23 +112,6 @@ int main(void) {
     expect("S9 no pads: nothing to do",
            st(1, A, 1, A), st(1, -1, 0), &none, NONE, NONE, K, 0, K, 0);
 
-    puts("-- which user a new pad gets");
-    pick("P1 foreground A signed in", st(1, A, 1, A), A, A, 0, A);
-    pick("P2 another pad is up: the console asks", st(1, A, 1, A), A, A, 1, -1);
-    pick("P3 sign-in screen, initial user A signed out: unbound", st(1, -1, 0), -1, A, 0, -1);
-    pick("P4 no foreground, initial A the only one signed in", st(1, -1, 1, A), -1, A, 0, A);
-    pick("P5 no foreground, two signed in: the console asks", st(1, -1, 2, A, B), -1, A, 0, -1);
-    pick("P6 foreground B signed in", st(1, B, 2, A, B), B, A, 0, B);
-    pick("P7 list unreadable: foreground as before", st(0, -1, 0), A, B, 0, A);
-    pick("P8 list unreadable, no foreground: initial as before", st(0, -1, 0), -1, B, 0, B);
-
-    {   /* after a sign-out the console asks, as for a DualSense */
-        struct users_state cur = st(1, B, 1, B);
-        int got = users_pick(&cur, B, B, 0, 1);
-        runs++;
-        printf("%s %-62s -> 0x%08x\n", got == -1 ? "ok  " : "FAIL", "P9 pad released by a sign-out, B on screen: the console asks", (unsigned)got);
-        if (got != -1) fails++;
-    }
     printf("%d/%d passed\n", runs - fails, runs);
     return fails != 0;
 }

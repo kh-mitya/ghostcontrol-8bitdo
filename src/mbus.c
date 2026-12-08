@@ -3,8 +3,7 @@
  * ProsperoSunshine (profile_seat.c, measured on FW 10.20): functions by NID,
  * sceMbusInit(0, 0) before any of them, sceMbusGetDeviceInfo_ takes exactly
  * 0x100 bytes with the owner at +0xC8. Only the owner and the "turned off"
- * byte are read here; the bind
- * stays in SceShellUI (shellui_bind.c). */
+ * byte are read here: nothing is ever bound, the console's own dialog does. */
 #include "mbus.h"
 #include <pthread.h>
 #include <string.h>

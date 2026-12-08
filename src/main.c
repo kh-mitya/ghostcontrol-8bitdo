@@ -41,7 +41,6 @@
 #include "switch_pad.h"
 #include "gip_pad.h"
 #include "usb_io.h"
-#include "shellui_bind.h"
 #include "mapper.h"
 #include "web.h"
 #include "shortcut.h"
@@ -58,7 +57,6 @@
 #define CTRL_DIR     DATA_DIR "/controllers"   /* profile and labels of each controller seen */
 
 extern int32_t sceUserServiceInitialize(void *params);
-extern int32_t sceUserServiceGetInitialUser(int32_t *user);
 extern int32_t sceUserServiceGetForegroundUser(int32_t *user);
 extern int32_t sceUserServiceGetLoginUserIdList(int32_t *ids);
 extern int32_t sceUserServiceGetEvent(void *event);
@@ -157,7 +155,6 @@ struct slot {
     int pad;                         /* virtual pad handle, -1 = none */
     int32_t user;                    /* bound user, -1 = the console asks */
     int with_users;                  /* the pad was made while someone was signed in */
-    int released;                    /* its user signed out: the console asks who uses the next pad */
     uint64_t dev;                    /* the pad's id on the console's bus */
     long made_at;
     int gone;                        /* bus reads that found no such device, in a row */
@@ -291,20 +288,11 @@ static int same_users(const struct users_state *a, const struct users_state *b) 
     return 1;
 }
 
-/* As with a DualSense: the first controller goes to the user at the screen;
- * every further one gets the console's own "who is using this controller"
- * dialog, answered with that controller. -1: let the console ask. */
-static int32_t pick_user(const struct slot *me) {
-    int32_t fg = -1, initial = -1, others = 0;
-    for (int s = 0; s < MAX_SLOTS; s++)
-        if (g_slots[s].used && g_slots[s].pad >= 0) others = 1;
-    /* g_users is fresh: maybe_create_pad ran users_tick just before. */
-    if (sceUserServiceGetForegroundUser(&fg) != 0) fg = -1;
-    if (sceUserServiceGetInitialUser(&initial) != 0) initial = -1;
-    return users_pick(&g_users, fg, initial, others, me->released);
-}
-
-static int pad_create(struct slot *s, int32_t user) {
+/* As a DualSense: a new pad belongs to nobody. With someone signed in the
+ * console asks "who is using this controller", answered with that pad; on
+ * the sign-in screen the pad signs a user in. The owner is then read from
+ * the console's bus (owners_tick). */
+static int pad_create(struct slot *s) {
     int kfd = klog_open();
     if (kfd < 0) {
         gc_log("kernel log unavailable (errno %d): no pad created", errno);
@@ -324,14 +312,11 @@ static int pad_create(struct slot *s, int32_t user) {
     }
     s->pad = (int32_t)(id & 0xffffffffu);
     s->dev = id; s->made_at = now_ms(); s->gone = 0;
-    s->user = valid_user(user) && shellui_bind(id, user) == 0 ? user : -1;
+    s->user = -1;
     s->with_users = g_users.ok && g_users.n > 0;
     s->insert_rc = 0; s->insert_logs = 0;
-    gc_log("%s: pad 0x%llx user 0x%x %s%s", s->path, (unsigned long long)id, (unsigned)user,
-           s->user != -1 ? "bound" : s->with_users ? "not bound: the console asks who is using it"
-                                                   : "not bound: nobody is signed in, the pad can sign in",
-           s->released ? " (after a sign-out)" : "");
-    s->released = 0;
+    gc_log("%s: pad 0x%llx: %s", s->path, (unsigned long long)id,
+           s->with_users ? "the console asks who is using it" : "nobody is signed in, the pad can sign in");
     return 0;
 }
 
@@ -471,7 +456,7 @@ static void inject(struct slot *s, long now) {
  * makes the pad again. */
 static void pad_drop(struct slot *s) {
     pad_delete(s);
-    s->user = -1; s->with_users = 0; s->released = 0; s->gone = 0;
+    s->user = -1; s->with_users = 0; s->gone = 0;
     s->retry_at = 0;
     memset(&s->in, 0, sizeof(s->in));
     s->in.lx = s->in.ly = s->in.rx = s->in.ry = 128;
@@ -508,7 +493,6 @@ static void users_tick(long now, int force) {
             /* Back to "found": the next press makes the pad again. */
             gc_log("%s: user 0x%x %s: pad released", s->path, (unsigned)act[i].user, act[i].why);
             pad_drop(s);
-            s->released = 1;
         }
     }
 }
@@ -587,7 +571,6 @@ static void owners_tick(long now) {
         if (o == -1 && s->user != -1) {   /* its owner signed out before we saw them take it */
             gc_log("%s: the console took the pad from user 0x%x: pad released", s->path, (unsigned)s->user);
             pad_drop(s);
-            s->released = 1;
             continue;
         }
         if (o != s->user) {
@@ -750,14 +733,12 @@ static void scan(void) {
  * always has a live controller to answer it. */
 static void maybe_create_pad(struct slot *s, long now) {
     if ((!s->in.buttons && s->in.lt < 128 && s->in.rt < 128) || g_pad_lost || now < s->retry_at) return;
-    if (mbus_state(now) == 0) return;      /* no ShellUI bind while the bus Init runs */
     users_tick(now, 1);                    /* a sign-out just now is acted on first */
     if (s->pad >= 0) return;
-    int32_t user = pick_user(s);
-    if (user == -1 && now < g_dialog_until) return;   /* one console dialog at a time */
-    if (pad_create(s, user) != 0) { s->retry_at = now_ms() + 10000; return; }
+    if (now < g_dialog_until) return;      /* one console dialog at a time */
+    if (pad_create(s) != 0) { s->retry_at = now_ms() + 10000; return; }
     long after = now_ms();
-    if (s->user == -1) g_dialog_until = after + 15000;
+    g_dialog_until = after + 15000;
     for (int i = 0; i < MAX_SLOTS; i++) g_slots[i].last_rx = after;   /* we were busy */
     char msg[96];
     snprintf(msg, sizeof(msg), VERSION ": controller %d ready", (int)(s - g_slots) + 1);

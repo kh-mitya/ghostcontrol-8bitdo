@@ -39,9 +39,9 @@ own browser, with profiles you switch from the controller.
 - **Wired Xbox One / Series pads** over their native USB protocol (GIP).
 - **Up to 4 controllers at once**, in any mix.
 - **Users are assigned as for a DualSense:**
-  - the first controller goes straight to the user at the screen;
-  - every further one gets the console's own *"Who is using this controller?"* dialog;
-  - when its user signs out, the pad goes with them and the controller is back to *found*: a press makes the pad again, and the console asks who is using it (or shows the user list on the sign-in screen). Switch User and a sign-in from the controller are followed.
+  - every controller gets the console's own *"Who is using this controller?"* dialog after its first button press (on the sign-in screen it signs a user in);
+  - "Turn off" in the console's controller menu turns it off, "Change user" and a sign-in from the controller are followed;
+  - when its user signs out, the pad goes with them and the controller is back to *found*: a press makes the pad again, and the console asks who is using it (or shows the user list on the sign-in screen).
 - **Hot-plug**: plug, unplug or swap controllers at any time; rest mode is handled too. Each controller's pad is removed cleanly when it goes away.
 - **Button mapper** in the console's browser, opened from a **Media** tile: remap every button, sticks and triggers, light or dark page.
 - **Shared profiles** with symbol names (Bolt, Leaf, Drop, …); each controller remembers its own, and **Xbox + RB / LB** switches them in game.
@@ -155,7 +155,7 @@ Plug it into any USB port. You get *"controller N (Xbox controller) found"*, the
 
 ### More players
 
-Each further controller opens the console's *"Who is using this controller?"* dialog after its first button press. Answer it with that controller.
+Each controller, the first one too, opens the console's *"Who is using this controller?"* dialog after its first button press. Answer it with that controller.
 
 ### Stop / update
 
@@ -234,7 +234,7 @@ That took the code from ~5000 lines to ~1100 and the ELF from 327 KB to 154 KB (
 4. **Map.** Each report is normalised to Xbox buttons by position, then the controller's profile turns it into DualSense input (dead zones, inversion, triggers, the View + Menu combo, the Xbox + LB / RB profile switch).
 5. **Pad and user.** The virtual pad is created on the first button press, so any dialog it raises has a live controller to answer it.
    - Its id is taken from `/dev/klog`.
-   - The first controller is bound to the foreground user with `sceMbusBindDeviceWithUserId`, called inside SceShellUI.
+   - It belongs to nobody: the console asks who is using it. Its owner, and whether it was turned off in the controller menu, are read once a second from the console's bus (`sceMbusGetDeviceInfo_`, libSceMbus).
    - The signed-in users are read once a second (`sceUserServiceGetLoginUserIdList`, plus the sign-in/out events); a pad whose user signed out is deleted, and made again on the next press.
 6. **Page.** A small HTTP server on port 8096 is served from the same loop between reports (a slow client can hold it 40 ms at most). The tile in Media is a title with only a `param.json` (deeplink to the page) and an icon, registered with `sceAppInstUtil`.
 7. **Release.** On disconnect, stop, power-off or rest mode (`SceSystemStateMgrInfo`): cancel the transfer, close the endpoints, give USB back, delete the pad.
@@ -245,7 +245,7 @@ That took the code from ~5000 lines to ~1100 and the ELF from 327 KB to 154 KB (
 | `src/switch_pad.c` | Switch Pro USB protocol |
 | `src/gip_pad.c` | Xbox One / Series USB protocol (GIP), following Linux `xpad` |
 | `src/usb_guard.c` | read-only, fail-closed device identification |
-| `src/shellui_bind.c` | binds a virtual pad to a user |
+| `src/mbus.c` | the console's controller bus: a pad's owner, turned off or gone |
 | `src/users.c` | which pad follows a sign-in or sign-out (host-tested: `make test`) |
 | `src/mapper.c` | profiles: mapping, sticks, triggers, combos, text format |
 | `src/web.c`, `assets/index.html` | the mapping page and its HTTP API |

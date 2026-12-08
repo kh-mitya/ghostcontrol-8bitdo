@@ -42,9 +42,3 @@ int users_has(const struct users_state *s, int32_t id);
 void users_plan(const struct users_state *prev, const struct users_state *cur,
                 const struct users_events *ev, const struct users_pad pads[USERS_PADS],
                 struct users_action out[USERS_PADS]);
-
-/* The user a new pad goes to: the foreground user, only when signed in and
- * no other pad is up; -1 lets the console ask. After its user signed out the
- * console always asks, as it does for a DualSense. */
-int32_t users_pick(const struct users_state *cur, int32_t fg, int32_t initial, int other_pads,
-                   int after_signout);

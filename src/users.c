@@ -75,13 +75,3 @@ void users_plan(const struct users_state *prev, const struct users_state *cur,
         }
     }
 }
-
-int32_t users_pick(const struct users_state *cur, int32_t fg, int32_t initial, int other_pads,
-                   int after_signout) {
-    if (other_pads || after_signout) return -1;
-    if (!cur->ok) return valid(fg) ? fg : valid(initial) ? initial : -1;
-    /* The initial user can be one who already signed out: never bind to that. */
-    if (users_has(cur, fg)) return fg;
-    if (cur->n == 1 && users_has(cur, initial)) return initial;
-    return -1;
-}
