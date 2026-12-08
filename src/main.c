@@ -46,6 +46,7 @@
 #include "web.h"
 #include "shortcut.h"
 #include "users.h"
+#include "mbus.h"
 
 #define VERSION   "ghostcontrol-8bitdo v0.5"
 #define PROC_NAME "gc-8bitdo.elf"     /* in the process list; at most 19 chars */
@@ -157,6 +158,9 @@ struct slot {
     int32_t user;                    /* bound user, -1 = the console asks */
     int with_users;                  /* the pad was made while someone was signed in */
     int released;                    /* its user signed out: the console asks who uses the next pad */
+    uint64_t dev;                    /* the pad's id on the console's bus */
+    long made_at;
+    int gone;                        /* bus reads that found no such device, in a row */
     int32_t insert_rc; int insert_logs;   /* last InsertData answer, for the log */
     long last_rx, last_inject, retry_at;
     struct gc_combo combo;
@@ -319,6 +323,7 @@ static int pad_create(struct slot *s, int32_t user) {
         return -1;
     }
     s->pad = (int32_t)(id & 0xffffffffu);
+    s->dev = id; s->made_at = now_ms(); s->gone = 0;
     s->user = valid_user(user) && shellui_bind(id, user) == 0 ? user : -1;
     s->with_users = g_users.ok && g_users.n > 0;
     s->insert_rc = 0; s->insert_logs = 0;
@@ -462,6 +467,17 @@ static void inject(struct slot *s, long now) {
     s->last_inject = now;
 }
 
+/* Deletes the pad, keeps the controller: back to "found", the next press
+ * makes the pad again. */
+static void pad_drop(struct slot *s) {
+    pad_delete(s);
+    s->user = -1; s->with_users = 0; s->released = 0; s->gone = 0;
+    s->retry_at = 0;
+    memset(&s->in, 0, sizeof(s->in));
+    s->in.lx = s->in.ly = s->in.rx = s->in.ry = 128;
+    s->have_state = 0;
+}
+
 /* Carries out what users_plan decided for the pads. */
 static void users_tick(long now, int force) {
     if (now - g_users_at < (force ? 100 : 1000)) return;   /* forced: before a new pad */
@@ -491,12 +507,8 @@ static void users_tick(long now, int force) {
         } else if (act[i].act == USERS_RELEASE) {
             /* Back to "found": the next press makes the pad again. */
             gc_log("%s: user 0x%x %s: pad released", s->path, (unsigned)act[i].user, act[i].why);
-            pad_delete(s);
-            s->user = -1; s->with_users = 0; s->released = 1;
-            s->retry_at = 0;
-            memset(&s->in, 0, sizeof(s->in));             /* the next press makes it again */
-            s->in.lx = s->in.ly = s->in.rx = s->in.ry = 128;
-            s->have_state = 0;
+            pad_drop(s);
+            s->released = 1;
         }
     }
 }
@@ -549,9 +561,40 @@ static void power_tick(long now) {
     }
 }
 
+/* Once a second, what the console's bus says of each pad: gone ("Turn off"
+ * in the controller menu) drops it as an unplug would; a new owner (the
+ * console's dialog, "Change user") is recorded. A pad is left alone for its
+ * first 3 s, while the bus may not know it yet, and gone must be read twice. */
+static void owners_tick(long now) {
+    static long last;
+    if (now - last < 1000 || mbus_state(now) != 1) return;
+    last = now;
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        struct slot *s = &g_slots[i];
+        uint32_t owner = 0;
+        if (!s->used || s->pad < 0 || now - s->made_at < 3000) continue;
+        int rc = mbus_owner(s->dev, &owner);
+        if (rc != 0) {
+            if (++s->gone < 2) continue;
+            gc_log("%s: pad 0x%x is no longer on the console (0x%08x): turned off there", s->path,
+                   (unsigned)s->pad, (unsigned)rc);
+            pad_drop(s);
+            continue;
+        }
+        s->gone = 0;
+        int32_t o = valid_user((int32_t)owner) ? (int32_t)owner : -1;
+        if (o != s->user) {
+            gc_log("%s: the console has the pad with user 0x%x (was 0x%x)", s->path, (unsigned)o, (unsigned)s->user);
+            s->user = o;
+            if (o != -1) s->with_users = 1;
+        }
+    }
+}
+
 static void watch_tick(long now) {
     power_tick(now);
     users_tick(now, 0);
+    owners_tick(now);
 }
 
 /* ── USB ──────────────────────────────────────────────────────────────── */
@@ -700,6 +743,7 @@ static void scan(void) {
  * always has a live controller to answer it. */
 static void maybe_create_pad(struct slot *s, long now) {
     if ((!s->in.buttons && s->in.lt < 128 && s->in.rt < 128) || g_pad_lost || now < s->retry_at) return;
+    if (mbus_state(now) == 0) return;      /* no ShellUI bind while the bus Init runs */
     users_tick(now, 1);                    /* a sign-out just now is acted on first */
     if (s->pad >= 0) return;
     int32_t user = pick_user(s);
@@ -910,6 +954,7 @@ int main(void) {
     users_read(&g_users);
     users_log(&g_users);
     g_users_at = now_ms();
+    mbus_start(gc_log);
     if (web_start(WEB_PORT) != 0)
         gc_log("mapping page: port %d busy (errno %d), retrying", WEB_PORT, errno);
     int sc = shortcut_install();
