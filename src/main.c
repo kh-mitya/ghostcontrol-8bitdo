@@ -339,6 +339,11 @@ static void pad_delete(struct slot *s) {
     }
     gc_log("%s: pad deleted (0x%08x)", s->path, (unsigned)r);
     s->pad = -1;
+    if (!g_stop && !g_sleeping) {          /* unplugged or its user signed out */
+        char msg[96];
+        snprintf(msg, sizeof(msg), VERSION ": controller %d disconnected", (int)(s - g_slots) + 1);
+        notify(msg);
+    }
 }
 
 /* ── Per-controller mapping ───────────────────────────────────────────────
@@ -590,14 +595,7 @@ static void slot_close(struct slot *s, const char *why) {
     ioctl(s->fd, USB_FS_UNINIT, &uninit);
     close(s->fd);
     gc_log("%s: closed (%s)", s->path, why);
-    if (s->pad >= 0) {
-        pad_delete(s);
-        if (!g_stop && !g_sleeping) {
-            char msg[96];
-            snprintf(msg, sizeof(msg), VERSION ": controller %d disconnected", (int)(s - g_slots) + 1);
-            notify(msg);
-        }
-    }
+    pad_delete(s);
     memset(s, 0, sizeof(*s));
     s->fd = -1; s->pad = -1;
 }
