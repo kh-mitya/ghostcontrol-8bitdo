@@ -44,7 +44,6 @@
 #include "mapper.h"
 #include "web.h"
 #include "shortcut.h"
-#include "users.h"
 #include "mbus.h"
 
 #define VERSION   "ghostcontrol-8bitdo v0.5"
@@ -57,9 +56,6 @@
 #define CTRL_DIR     DATA_DIR "/controllers"   /* profile and labels of each controller seen */
 
 extern int32_t sceUserServiceInitialize(void *params);
-extern int32_t sceUserServiceGetForegroundUser(int32_t *user);
-extern int32_t sceUserServiceGetLoginUserIdList(int32_t *ids);
-extern int32_t sceUserServiceGetEvent(void *event);
 extern int32_t sceKernelOpenEventFlag(void **ef, const char *name);
 extern int32_t sceKernelPollEventFlag(void *ef, uint64_t pattern, uint32_t mode, uint64_t *result);
 extern int32_t scePadInit(void);
@@ -153,12 +149,10 @@ struct slot {
     struct gc_input in;              /* latest controller state */
     int have_state;
     int pad;                         /* virtual pad handle, -1 = none */
-    int32_t user;                    /* its owner (bus or sign-in), -1 = nobody yet */
-    int with_users;                  /* the pad was made while someone was signed in */
+    int32_t user;                    /* its owner as the console's bus says, -1 = nobody yet */
     uint64_t dev;                    /* the pad's id on the console's bus */
     long made_at;                    /* the bus is not asked about a pad younger than 3 s */
     int gone;                        /* bus reads in a row: turned off or no such device */
-    int32_t insert_rc; int insert_logs;   /* last InsertData answer, for the log */
     long last_rx, last_inject, retry_at;
     struct gc_combo combo;
     char ident[48];                  /* stable controller id, file name of its settings */
@@ -235,59 +229,6 @@ static uint64_t klog_read(int fd, int timeout_ms, int want_id, int quiet_ms) {
 
 static int valid_user(int32_t u) { return u != -1 && u != 0; }
 
-/* ── Signed-in users ──────────────────────────────────────────────────────
- * The console unbinds every controller of a user who signs out, but a
- * virtual pad lives on and keeps sending: the user's pad must go with them.
- * Who is signed in is read once a second, and the sign-in/out events in
- * between are drained so a quick out-and-in is not missed. */
-static struct users_state g_users;   /* as last seen */
-static long g_users_at;
-
-static void users_read(struct users_state *u) {
-    int32_t ids[USERS_MAX];
-    for (int i = 0; i < USERS_MAX; i++) ids[i] = -1;
-    memset(u, 0, sizeof(*u));
-    u->ok = sceUserServiceGetLoginUserIdList(ids) == 0;
-    for (int i = 0; i < USERS_MAX; i++)
-        if (valid_user(ids[i])) u->ids[u->n++] = ids[i];
-    if (sceUserServiceGetForegroundUser(&u->fg) != 0 || !valid_user(u->fg)) u->fg = -1;
-}
-
-static void users_drain(struct users_events *ev) {
-    static int failed;
-    struct { int32_t type, user; uint8_t spare[56]; } e;   /* SceUserServiceEvent (8 bytes on PS4): 0 sign-in, 1 sign-out; room to spare */
-    memset(ev, 0, sizeof(*ev));
-    for (int i = 0; i < 32; i++) {
-        memset(&e, 0, sizeof(e));
-        int32_t rc = sceUserServiceGetEvent(&e);
-        if (rc != 0) {
-            if (rc != (int32_t)0x80960007 && !failed++)   /* NO_EVENT is the usual answer */
-                gc_log("user events unavailable (0x%08x): sign-ins are read from the list only", (unsigned)rc);
-            break;
-        }
-        gc_log("user event: %s 0x%x", e.type == 0 ? "signed in" : e.type == 1 ? "signed out" : "other",
-               (unsigned)e.user);
-        if (e.type == 0 && ev->n_in < USERS_MAX) ev->in[ev->n_in++] = e.user;
-        if (e.type == 1 && ev->n_out < USERS_MAX) ev->out[ev->n_out++] = e.user;
-    }
-}
-
-static void users_log(const struct users_state *u) {
-    char text[160];
-    size_t n = 0;
-    text[0] = '\0';
-    for (int i = 0; i < u->n && n < sizeof(text); i++)
-        n += (size_t)snprintf(text + n, sizeof(text) - n, "%s0x%x", i ? " " : "", (unsigned)u->ids[i]);
-    if (!u->ok) gc_log("users: list unreadable");
-    else gc_log("users: [%s] foreground 0x%x", u->n ? text : "nobody", (unsigned)u->fg);
-}
-
-static int same_users(const struct users_state *a, const struct users_state *b) {
-    if (a->ok != b->ok || a->n != b->n || a->fg != b->fg) return 0;
-    for (int i = 0; i < a->n; i++) if (!users_has(b, a->ids[i])) return 0;
-    return 1;
-}
-
 /* As a DualSense: a new pad belongs to nobody. With someone signed in the
  * console asks "who is using this controller", answered with that pad; on
  * the sign-in screen the pad signs a user in. The owner is then read from
@@ -313,10 +254,7 @@ static int pad_create(struct slot *s) {
     s->pad = (int32_t)(id & 0xffffffffu);
     s->dev = id; s->made_at = now_ms(); s->gone = 0;
     s->user = -1;
-    s->with_users = g_users.ok && g_users.n > 0;
-    s->insert_rc = 0; s->insert_logs = 0;
-    gc_log("%s: pad 0x%llx: %s", s->path, (unsigned long long)id,
-           s->with_users ? "the console asks who is using it" : "nobody is signed in, the pad can sign in");
+    gc_log("%s: pad 0x%llx made, owned by nobody yet", s->path, (unsigned long long)id);
     return 0;
 }
 
@@ -443,12 +381,7 @@ static void inject(struct slot *s, long now) {
     int dir = mapper_profile_combo(&s->guide, &in.buttons, now);
     if (dir) cycle_profile(s, dir);
     mapper_apply(&s->map, &in, &s->combo, now, &p);
-    int32_t rc = scePadVirtualDeviceInsertData(s->pad, &p);
-    if (rc != s->insert_rc && s->insert_logs < 20) {   /* what the console says of our pad */
-        s->insert_logs++;
-        gc_log("%s: pad 0x%x input answer 0x%08x", s->path, (unsigned)s->pad, (unsigned)rc);
-    }
-    s->insert_rc = rc;
+    scePadVirtualDeviceInsertData(s->pad, &p);
     s->last_inject = now;
 }
 
@@ -456,46 +389,11 @@ static void inject(struct slot *s, long now) {
  * makes the pad again. */
 static void pad_drop(struct slot *s) {
     pad_delete(s);
-    s->user = -1; s->with_users = 0; s->gone = 0;
+    s->user = -1; s->gone = 0;
     s->retry_at = 0;
     memset(&s->in, 0, sizeof(s->in));
     s->in.lx = s->in.ly = s->in.rx = s->in.ry = 128;
     s->have_state = 0;
-}
-
-/* Once a second (at once before a new pad): reads who is signed in and
- * carries out what users_plan decided for the pads. */
-static void users_tick(long now, int force) {
-    if (now - g_users_at < (force ? 100 : 1000)) return;   /* forced: before a new pad */
-    g_users_at = now;
-    struct users_state cur;
-    struct users_events ev;
-    users_read(&cur);
-    users_drain(&ev);
-    if (same_users(&g_users, &cur) && !ev.n_in && !ev.n_out) return;
-    users_log(&cur);
-    struct users_pad pads[USERS_PADS];
-    struct users_action act[USERS_PADS];
-    for (int i = 0; i < USERS_PADS; i++) {
-        const struct slot *s = &g_slots[i];
-        pads[i].exists = s->used && s->pad >= 0;
-        pads[i].user = s->user;
-        pads[i].with_users = s->with_users;
-    }
-    users_plan(&g_users, &cur, &ev, pads, act);
-    g_users = cur;
-    for (int i = 0; i < MAX_SLOTS; i++) {
-        struct slot *s = &g_slots[i];
-        if (act[i].act == USERS_ADOPT) {
-            gc_log("%s: pad now with user 0x%x (%s)", s->path, (unsigned)act[i].user, act[i].why);
-            s->user = act[i].user;
-            s->with_users = 1;
-        } else if (act[i].act == USERS_RELEASE) {
-            /* Back to "found": the next press makes the pad again. */
-            gc_log("%s: user 0x%x %s: pad released", s->path, (unsigned)act[i].user, act[i].why);
-            pad_drop(s);
-        }
-    }
 }
 
 /* ── Power ────────────────────────────────────────────────────────────────
@@ -542,14 +440,20 @@ static void power_tick(long now) {
     if (g_sleeping && g_wake_at && now >= g_wake_at) {
         g_sleeping = 0; g_wake_at = 0;
         gc_log("rest mode left: looking for controllers again");
-        users_tick(now, 1);
     }
 }
 
-/* Once a second, what the console's bus says of each pad: turned off in the
- * controller menu, or gone, drops it as an unplug would; a new owner (the
- * console's dialog, "Change user") is recorded. A pad is left alone for its
- * first 3 s, while the bus may not know it yet, and gone must be read twice. */
+/* ── Owner ────────────────────────────────────────────────────────────────
+ * The console forgets a controller when its user signs out or it is turned
+ * off in the controller menu, but a virtual pad lives on and keeps sending.
+ * So once a second the console's bus is asked about each pad:
+ *   - turned off, or no such device: dropped, as an unplug would be;
+ *   - its owner signed out (owner now nobody): dropped too;
+ *   - a new owner (the "who is using" dialog, Change user, a PS long press):
+ *     recorded.
+ * Dropped = back to "found": the next press makes a new pad. A pad is left
+ * alone for its first 3 s, while the bus may not know it yet, and turned
+ * off / gone must be read twice in a row. */
 static void owners_tick(long now) {
     static long last;
     if (now - last < 1000 || mbus_state(now) != 1) return;
@@ -569,22 +473,20 @@ static void owners_tick(long now) {
         }
         s->gone = 0;
         int32_t o = valid_user((int32_t)owner) ? (int32_t)owner : -1;
-        if (o == -1 && s->user != -1) {   /* its owner signed out before we saw them take it */
-            gc_log("%s: the console took the pad from user 0x%x: pad released", s->path, (unsigned)s->user);
+        if (o == -1 && s->user != -1) {
+            gc_log("%s: user 0x%x signed out: pad released", s->path, (unsigned)s->user);
             pad_drop(s);
             continue;
         }
         if (o != s->user) {
             gc_log("%s: the console has the pad with user 0x%x (was 0x%x)", s->path, (unsigned)o, (unsigned)s->user);
             s->user = o;
-            if (o != -1) s->with_users = 1;
         }
     }
 }
 
 static void watch_tick(long now) {
     power_tick(now);
-    users_tick(now, 0);
     owners_tick(now);
 }
 
@@ -734,8 +636,6 @@ static void scan(void) {
  * always has a live controller to answer it. */
 static void maybe_create_pad(struct slot *s, long now) {
     if ((!s->in.buttons && s->in.lt < 128 && s->in.rt < 128) || g_pad_lost || now < s->retry_at) return;
-    users_tick(now, 1);                    /* a sign-out just now is acted on first */
-    if (s->pad >= 0) return;
     if (now < g_dialog_until) return;      /* one console dialog at a time */
     if (pad_create(s) != 0) { s->retry_at = now_ms() + 10000; return; }
     long after = now_ms();
@@ -940,9 +840,6 @@ int main(void) {
     name_threads();                        /* after the libraries started theirs */
     int32_t efr = sceKernelOpenEventFlag(&g_sysef, "SceSystemStateMgrInfo");
     if (efr < 0) { g_sysef = NULL; gc_log("power state unavailable (0x%08x): no shutdown handling", (unsigned)efr); }
-    users_read(&g_users);
-    users_log(&g_users);
-    g_users_at = now_ms();
     mbus_start(gc_log);
     if (web_start(WEB_PORT) != 0)
         gc_log("mapping page: port %d busy (errno %d), retrying", WEB_PORT, errno);

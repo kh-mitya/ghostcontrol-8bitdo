@@ -237,7 +237,7 @@ That took the code from ~5000 lines to ~1100 and the ELF from 327 KB to 154 KB (
 5. **Pad and user.** The virtual pad is created on the first button press, so any dialog it raises has a live controller to answer it.
    - Its id is taken from `/dev/klog`.
    - It belongs to nobody: the console asks who is using it. Its owner, and whether it was turned off in the controller menu, are read once a second from the console's bus (`sceMbusGetDeviceInfo_`, libSceMbus).
-   - The signed-in users are read once a second (`sceUserServiceGetLoginUserIdList`, plus the sign-in/out events); a pad whose user signed out is deleted, and made again on the next press.
+   - A pad whose user signed out, or that was turned off, is deleted and made again on the next press.
 6. **Page.** A small HTTP server on port 8096 is served from the same loop between reports (a slow client can hold it 40 ms at most). The tile in Media is a title with only a `param.json` (deeplink to the page) and an icon, registered with `sceAppInstUtil`.
 7. **Release.** On disconnect, stop, power-off or rest mode (`SceSystemStateMgrInfo`): cancel the transfer, close the endpoints, give USB back, delete the pad.
 
@@ -248,7 +248,6 @@ That took the code from ~5000 lines to ~1100 and the ELF from 327 KB to 154 KB (
 | `src/gip_pad.c` | Xbox One / Series USB protocol (GIP), following Linux `xpad` |
 | `src/usb_guard.c` | read-only, fail-closed device identification |
 | `src/mbus.c` | the console's controller bus: a pad's owner, turned off or gone |
-| `src/users.c` | which pad follows a sign-in or sign-out (host-tested: `make test`) |
 | `src/mapper.c` | profiles: mapping, sticks, triggers, combos, text format |
 | `src/web.c`, `assets/index.html` | the mapping page and its HTTP API |
 | `src/shortcut.c`, `assets/icon0.png` | the Media tile |
@@ -274,7 +273,6 @@ Requires the [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk).
 export PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk
 make                        # → ghostcontrol-8bitdo.elf
 make send PS5_HOST=<ip>     # optional: send to an ELF loader on port 9021
-make test                   # host test of the sign-in/out logic (cc, no console)
 ```
 
 ## Credits and license

@@ -78,7 +78,7 @@ int mbus_state(long now) {
     if (!said && g_state != 0) {
         said = 1;
         if (g_state == 1) g_log("console bus: ready");
-        else g_log("console bus unavailable (Init 0x%08x): a pad turned off in the console's menu is not seen",
+        else g_log("console bus unavailable (Init 0x%08x): sign-outs and Turn off are not followed",
                    (unsigned)g_rc);
     }
     return g_state;
