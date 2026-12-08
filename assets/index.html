@@ -26,7 +26,7 @@ h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: v
 h2:first-child { margin-top: 0; }
 
 /* layout */
-.side { position: fixed; left: 0; top: 0; bottom: 0; width: 330px; background: var(--side); padding: 24px 22px; overflow-y: auto; }
+.side { position: fixed; left: 0; top: 0; bottom: 0; width: 330px; background: var(--side); padding: 24px 22px 90px; overflow-y: auto; }
 .main { margin-left: 330px; padding: 24px 30px 110px; }
 .bar { position: fixed; left: 330px; right: 0; bottom: 0; height: 76px; background: var(--card); border-top: 1px solid var(--line);
   display: flex; align-items: center; gap: 10px; padding: 0 30px; }
@@ -103,6 +103,12 @@ h2:first-child { margin-top: 0; }
 .opt.on { border: 2px solid var(--acc); background: var(--acc-soft); }
 .opt small { display: block; color: var(--mut); font-size: 12px; }
 .dlg .end { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+
+/* bottom of the sidebar; .side keeps room for it */
+.kill { position: fixed; left: 22px; bottom: 22px; width: 286px; z-index: 4; padding: 12px 20px; border-radius: 999px; border: 0;
+  background: #d42a3c; color: #fff; font-weight: 700; box-shadow: 0 4px 14px #0004; }
+.dlg.killed { width: min(440px, 94vw); text-align: center; }
+.dlg.killed h3 { justify-content: center; color: var(--err); }
 
 /* settings tab */
 .set { display: flex; align-items: center; gap: 16px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); margin-bottom: 8px; max-width: 760px; }
@@ -182,6 +188,7 @@ h2:first-child { margin-top: 0; }
   <button class="btn" id="saveNew">Save as new profile</button>
   <button class="btn pri" id="apply">Apply</button>
 </div>
+<button class="kill" id="kill">Kill process</button>
 
 <script>
 /* inputs, in the order of the payload's button bits */
@@ -490,7 +497,7 @@ function poll() {
     $("banner").classList.toggle("hidden", !(live && live.switch));
   }).catch(function () {
     $("live").className = "live"; $("ver").textContent = "payload not reachable";
-  }).then(function () { poll.t = setTimeout(poll, document.hidden ? 2000 : 250); });
+  }).then(function () { if (!poll.dead) poll.t = setTimeout(poll, document.hidden ? 2000 : 250); });
 }
 
 $("tabB").onclick = function () { tab("B"); }; $("tabS").onclick = function () { tab("S"); }; $("tabH").onclick = function () { tab("H"); };
@@ -504,6 +511,15 @@ var stored = null;
 try { stored = localStorage.getItem("gc-theme"); } catch (e) {}
 theme(stored == "dark");
 $("thL").onclick = function () { theme(false); }; $("thD").onclick = function () { theme(true); };
+$("kill").onclick = function () {
+  post("/kill").then(function () {
+    poll.dead = 1; clearTimeout(poll.t);
+    $("live").className = "live"; $("ver").textContent = "stopped"; $("kill").remove();
+    var veil = el("div", "veil"), dlg = el("div", "dlg killed",
+      "<h3>GhostControl stopped</h3><p>The process was killed and the controllers were released. Run it again from Payload Manager.</p>");
+    veil.appendChild(dlg); document.body.appendChild(veil);
+  }).catch(function (e) { alert("Could not stop: " + e.message); });
+};
 $("undo").onclick = undo; $("apply").onclick = apply; $("saveNew").onclick = saveNew;
 poll();
 </script>

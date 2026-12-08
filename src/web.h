@@ -24,5 +24,8 @@ int gc_profile_rename(const char *from, const char *to);
 /* profile NULL / nintendo -1 = leave as is. */
 int gc_controller_set(int slot, const char *id, const char *profile, int nintendo);
 
+/* Asks the main loop to release the controllers and exit. */
+void gc_stop(void);
+
 /* Called by web_poll once a port that was busy at web_start is taken. */
 void gc_web_ready(void);

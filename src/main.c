@@ -67,6 +67,7 @@ extern int32_t sceKernelSendNotificationRequest(int, void *req, size_t size, int
 
 static volatile sig_atomic_t g_stop;
 static void on_term(int sig) { (void)sig; g_stop = 1; }
+void gc_stop(void) { g_stop = 1; }
 
 static int g_log_fd = -1;
 static void gc_log(const char *fmt, ...) {

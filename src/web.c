@@ -160,6 +160,9 @@ static void serve(int c) {
         if (gc_controller_set(slot, id, profile[0] ? profile : NULL, nintendo) != 0)
             respond(c, 409, "text/plain", "controller changed", 18);
         else respond(c, 200, "text/plain", "ok", 2);
+    } else if (post && strcmp(path, "/kill") == 0) {
+        respond(c, 200, "text/plain", "stopping", 8);
+        gc_stop();
     } else {
         respond(c, 404, "text/plain", "not found", 9);
     }
