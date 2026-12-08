@@ -534,7 +534,7 @@ static void power_tick(long now) {
             for (int i = 0; i < MAX_SLOTS; i++)
                 if (g_slots[i].used) slot_close(&g_slots[i], "rest mode");
         } else if (cur == STATE_WORKING && g_sleeping) {
-            g_wake_at = now + 10000;   /* USB and the user service settle first */
+            g_wake_at = now + 5000;    /* USB and the user service settle first; the screen takes as long */
         }
         prev = cur;
     }
