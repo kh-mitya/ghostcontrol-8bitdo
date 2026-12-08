@@ -129,6 +129,14 @@ From a phone or a computer on the same network: `http://<ps5-ip>:8096/`.
 
 You need a jailbroken PS5 with a payload loader. Developed and tested on a **PS5 Slim, FW 12.60, kstuff-lite, Payload Manager 0.6.3**.
 
+**Easiest: add the source to Payload Manager** (Settings → Manage Sources → Add Source):
+
+```
+https://github.com/kh-mitya/ghostcontrol-8bitdo/releases/latest/download/payloads.json
+```
+
+*GhostControl 8BitDo* then shows in its catalog: install it from there, and the manager offers every new release as an update. Or by hand:
+
 1. Download `GC_v0.5_8bitdo.elf` from [Releases](../../releases). Keep the file name: Payload Manager reads it and shows the payload as **GC 8bitdo**, version **v0.5**.
 2. Load it like any other payload:
    - **Payload Manager:** upload the ELF on its web page (port 8084) and start it from the list;
@@ -209,6 +217,7 @@ This project started from GhostControl 1.x (StonedModder). That version was firs
 - No hook into a system process: the bind from inside SceShellUI (ptrace) is removed; the owner is only read from the console's controller bus.
 - Power-off, restart and rest mode release the controllers cleanly.
 - **Kill process** button on the mapping page.
+- A Payload Manager source: install and update from the manager's catalog.
 - The process shows as `gc-8bitdo.elf` in process lists; log lines carry the time.
 
 ### Removed (on purpose)
