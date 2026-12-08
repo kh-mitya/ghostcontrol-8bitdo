@@ -12,6 +12,6 @@ void mbus_start(void (*log)(const char *fmt, ...));
 /* 1 ready, 0 still starting, -1 unavailable (the reason is logged once). */
 int mbus_state(long now_ms);
 
-/* 0 and the owner (a user id, 0 = nobody) or the bus's error code: the
- * device is no longer on the bus. */
-int mbus_owner(uint64_t device, uint32_t *owner);
+/* 0 with the owner (a user id, 0 = nobody) and whether the console turned
+ * the pad off, or the bus's error code: the device is no longer on the bus. */
+int mbus_owner(uint64_t device, uint32_t *owner, int *off);

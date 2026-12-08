@@ -561,8 +561,8 @@ static void power_tick(long now) {
     }
 }
 
-/* Once a second, what the console's bus says of each pad: gone ("Turn off"
- * in the controller menu) drops it as an unplug would; a new owner (the
+/* Once a second, what the console's bus says of each pad: turned off in the
+ * controller menu, or gone, drops it as an unplug would; a new owner (the
  * console's dialog, "Change user") is recorded. A pad is left alone for its
  * first 3 s, while the bus may not know it yet, and gone must be read twice. */
 static void owners_tick(long now) {
@@ -573,11 +573,12 @@ static void owners_tick(long now) {
         struct slot *s = &g_slots[i];
         uint32_t owner = 0;
         if (!s->used || s->pad < 0 || now - s->made_at < 3000) continue;
-        int rc = mbus_owner(s->dev, &owner);
-        if (rc != 0) {
+        int off = 0;
+        int rc = mbus_owner(s->dev, &owner, &off);
+        if (rc != 0 || off) {
             if (++s->gone < 2) continue;
-            gc_log("%s: pad 0x%x is no longer on the console (0x%08x): turned off there", s->path,
-                   (unsigned)s->pad, (unsigned)rc);
+            if (off) gc_log("%s: pad 0x%x turned off in the console's menu", s->path, (unsigned)s->pad);
+            else gc_log("%s: pad 0x%x is no longer on the console (0x%08x)", s->path, (unsigned)s->pad, (unsigned)rc);
             pad_drop(s);
             continue;
         }
