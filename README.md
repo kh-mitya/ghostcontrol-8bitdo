@@ -129,13 +129,18 @@ From a phone or a computer on the same network: `http://<ps5-ip>:8096/`.
 
 You need a jailbroken PS5 with a payload loader. Developed and tested on a **PS5 Slim, FW 12.60, kstuff-lite, Payload Manager 0.6.3**.
 
-**Easiest: add the source to Payload Manager** (Settings → Manage Sources → Add Source):
+### From Payload Manager (recommended)
 
-```
-https://github.com/kh-mitya/ghostcontrol-8bitdo/releases/latest/download/payloads.json
-```
+Add this project as a source once, and Payload Manager installs GhostControl and offers every new release as an update:
 
-*GhostControl 8BitDo* then shows in its catalog: install it from there, and the manager offers every new release as an update. Or by hand:
+1. Open Payload Manager (port 8084) → **Settings** (gear icon) → **Manage Sources** → **Add Source**.
+2. Paste the address and press **Add**:
+   ```
+   https://github.com/kh-mitya/ghostcontrol-8bitdo/releases/latest/download/payloads.json
+   ```
+3. *GhostControl 8BitDo* shows in the catalog: install it and start it.
+
+### By hand
 
 1. Download `GC_v0.5_8bitdo.elf` from [Releases](../../releases). Keep the file name: Payload Manager reads it and shows the payload as **GC 8bitdo**, version **v0.5**.
 2. Load it like any other payload:
