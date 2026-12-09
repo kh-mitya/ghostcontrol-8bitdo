@@ -194,6 +194,27 @@ struct slot {
 };
 static struct slot g_slots[MAX_SLOTS];
 
+/* Opening a controller and making or deleting a pad wait on the console
+ * (USB settle, kernel log, retries). The other controllers are polled
+ * meanwhile so their input does not freeze; never the one being worked on,
+ * never nested (a pad made or deleted from inside waits plainly), and not
+ * while every controller is being released for rest mode or a stop. */
+static int slot_poll(struct slot *s, long now);
+static int g_pumping;
+static void pump(struct slot *self) {
+    if (g_pumping || g_sleeping || g_stop) return;
+    g_pumping = 1;
+    for (int i = 0; i < MAX_SLOTS; i++)
+        if (g_slots[i].used && &g_slots[i] != self) slot_poll(&g_slots[i], now_ms());
+    g_pumping = 0;
+}
+static void nap(struct slot *self, int ms) {
+    for (; ms > 0; ms -= 4) {
+        pump(self);
+        usleep((useconds_t)(ms < 4 ? ms : 4) * 1000);
+    }
+}
+
 /* ── Virtual pad ──────────────────────────────────────────────────────────
  * scePadVirtualDeviceAddDevice() returns an error even when it creates the
  * pad; the pad's id only appears in the kernel log. /dev/klog has a single
@@ -203,12 +224,12 @@ static struct slot g_slots[MAX_SLOTS];
 static int g_pad_lost;       /* a pad exists whose id we never learned */
 static long g_dialog_until;  /* a new pad's "who is using" dialog may still be open */
 
-static int klog_open(void) {
+static int klog_open(struct slot *self) {
     for (int i = 0; i < 50; i++) {                       /* busy: up to 5 s */
         int fd = open("/dev/klog", O_RDONLY);
         if (fd >= 0) return fd;
         if (errno != EBUSY) break;
-        usleep(100000);
+        nap(self, 100);
     }
     /* Whoever holds /dev/klog (klogsrv) republishes it here. */
     int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -230,17 +251,18 @@ static uint64_t parse_pad_added(const char *line) {
 
 /* want_id: return the id of the first new virtual pad within timeout_ms.
  * Otherwise drop the backlog and return after quiet_ms of silence. */
-static uint64_t klog_read(int fd, int timeout_ms, int want_id, int quiet_ms) {
+static uint64_t klog_read(struct slot *self, int fd, int timeout_ms, int want_id, int quiet_ms) {
     char buf[512], line[1024];
     size_t n = 0;
     long t0 = now_ms();
     int quiet = 0;
     while (now_ms() - t0 < timeout_ms) {
         struct pollfd pf = { fd, POLLIN, 0 };
-        int r = poll(&pf, 1, 50);
+        pump(self);
+        int r = poll(&pf, 1, 4);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) {
-            quiet += 50;
+            quiet += 4;
             if (!want_id && quiet >= quiet_ms) break;
             continue;
         }
@@ -265,16 +287,16 @@ static int valid_user(int32_t u) { return u != -1 && u != 0; }
  * the sign-in screen the pad signs a user in. The owner is then read from
  * the console's bus (owners_tick). */
 static int pad_create(struct slot *s) {
-    int kfd = klog_open();
+    int kfd = klog_open(s);
     if (kfd < 0) {
         gc_log("kernel log unavailable (errno %d): no pad created", errno);
         notify(VERSION ": kernel log busy, retrying");
         return -1;
     }
-    klog_read(kfd, 2000, 0, 300);          /* older ids are not ours */
+    klog_read(s, kfd, 2000, 0, 300);       /* older ids are not ours */
     struct { int32_t size, user; int32_t pad[6]; } param = { sizeof(param), 1, {0} };
     int ret = scePadVirtualDeviceAddDevice(&param, 3 /* DualSense */);
-    uint64_t id = klog_read(kfd, 5000, 1, 0);
+    uint64_t id = klog_read(s, kfd, 5000, 1, 0);
     close(kfd);
     if (!id) {
         g_pad_lost = 1;
@@ -294,7 +316,7 @@ static void pad_delete(struct slot *s) {
     int r = -1;
     for (int i = 0, tries = g_shutdown ? 2 : 10; i < tries && r != 0; i++) {
         r = scePadVirtualDeviceDeleteDevice(s->pad);
-        if (r != 0) usleep(500000);
+        if (r != 0) nap(s, 500);
     }
     gc_log("%s: pad deleted (0x%08x)", s->path, (unsigned)r);
     s->pad = -1;
@@ -586,11 +608,11 @@ static int slot_open(struct slot *s, const char *path) {
         for (int attempt = 0; attempt < 5 && fd < 0; attempt++) {
             memset(s->eps, 0, sizeof(s->eps));
             if ((fd = open_controller(path, &id)) < 0) return -1;
-            if (open_in(fd, s->eps, 2, id.in_ep, &maxpkt) != 0) { close(fd); fd = -1; usleep(50000); }
+            if (open_in(fd, s->eps, 2, id.in_ep, &maxpkt) != 0) { close(fd); fd = -1; nap(s, 50); }
         }
         if (fd < 0) return -1;
     } else {
-        usleep(120000);                    /* let a hub settle after the detach */
+        nap(s, 120);                       /* let a hub settle after the detach */
         if (open_in(fd, s->eps, 2, id.in_ep, &maxpkt) != 0) { close(fd); return -1; }
     }
     s->fd = fd; s->id = id; s->used = 1;
@@ -608,8 +630,8 @@ static int slot_open(struct slot *s, const char *path) {
     if (id.kind == GC_KIND_SWITCH) {
         static const uint8_t handshake[] = { 0x80, 0x02 }, hid_only[] = { 0x80, 0x04 };
         if (s->out_open) {
-            usb_send(fd, s->eps, handshake, 2); usleep(30000);
-            usb_send(fd, s->eps, hid_only, 2);  usleep(50000);
+            usb_send(fd, s->eps, handshake, 2); nap(s, 30);
+            usb_send(fd, s->eps, hid_only, 2);  nap(s, 50);
         }
         s->hs = HS_WAIT_81_01; s->seq = 1;
     } else {
@@ -669,12 +691,12 @@ static void scan(void) {
  * by its user stays off. The dialog it raises has a live controller to
  * answer it. */
 static void maybe_create_pad(struct slot *s, long now) {
-    if (!(s->in.buttons & GI_BIT(GI_XBOX)) || g_pad_lost || now < s->retry_at) return;
+    if (!(s->in.buttons & GI_BIT(GI_XBOX)) || g_pad_lost || g_pumping || now < s->retry_at) return;
     if (now < g_dialog_until) return;      /* one console dialog at a time */
     if (pad_create(s) != 0) { s->retry_at = now_ms() + 10000; return; }
     long after = now_ms();
     g_dialog_until = after + 15000;
-    for (int i = 0; i < MAX_SLOTS; i++) g_slots[i].last_rx = after;   /* we were busy */
+    s->last_rx = after;                    /* not polled while its pad was made */
     char msg[96];
     snprintf(msg, sizeof(msg), VERSION ": controller %d ready", (int)(s - g_slots) + 1);
     notify(msg);

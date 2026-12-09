@@ -277,7 +277,6 @@ That took the code from ~5000 lines to ~1100 and the ELF from 327 KB to 154 KB (
 - Input rate:
   - the adapter reports every **8 ms** (Switch Pro emulation plus the Bluetooth hop); software cannot speed this up;
   - wired Xbox pads report every **4 ms**, the same as a DualSense over USB.
-- One thread: connecting a new controller briefly (≤ ~1 s) freezes the other controllers' input.
 - The adapter has no usable serial, so its profile is remembered per USB port: plugged into another port, it starts on Default.
 - Wired Xbox support and multiple controllers have not been tested on hardware yet. Reports are welcome.
 
