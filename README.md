@@ -116,7 +116,7 @@ From a phone or a computer on the same network: `http://<ps5-ip>:8096/`.
 - **Default** is built in and cannot be changed.
 - **Apply to <profile>** saves your changes into the current profile; **Save as new profile** creates one. Nothing to type: it gets the next free symbol — Bolt, Leaf, Drop, Heart, Moon, Sun, Diamond, Flame, Cloud, Crown, Bell, Clover — and that name is what the console notification shows.
 - Click the current profile again to change its symbol or delete it. Controllers that used a deleted profile go back to Default.
-- **Xbox + RB / Xbox + LB** on the controller: next / previous profile, with a notification *"Controller 1: Bolt"*. No 8BitDo combo uses the Xbox button, so this cannot change the adapter's mode. A lone Xbox press is still the PS button.
+- **Xbox + RB / Xbox + LB** on the controller: next / previous profile, with a notification *"GhostControl · Controller 1 — Profile: Bolt"*. No 8BitDo combo uses the Xbox button, so this cannot change the adapter's mode. A lone Xbox press is still the PS button.
 - Buttons are stored **by position** (bottom, right, left, top), not by letter, so a profile works the same on an Xbox pad and on a Switch-layout pad.
 
 **Labels.** Behind the adapter (and for a wired Switch Pro, which reports the same USB id) the payload cannot tell which controller you hold. Pick **Xbox** or **Nintendo** labels for that controller; it only changes the letters on the page.
@@ -146,7 +146,7 @@ Add this project as a source once, and Payload Manager installs GhostControl and
 2. Load it like any other payload:
    - **Payload Manager:** upload the ELF on its web page (port 8084) and start it from the list;
    - **ELF loader** (port 9021): `nc -q0 <ps5-ip> 9021 < GC_v0.5_8bitdo.elf`.
-3. The notification *"ghostcontrol-8bitdo v0.5 started"* appears, and on the first start a *GhostControl 8BitDo* tile appears in **Media**.
+3. The notification *"GhostControl — v0.5 started"* appears, and on the first start a *GhostControl 8BitDo* tile appears in **Media**.
 
 The payload keeps running until the console reboots. Add it to your loader's autoload if you want it on every boot.
 
@@ -156,7 +156,7 @@ The payload keeps running until the console reboots. Add it to your loader's aut
 
 1. Plug the adapter into the PS5 and pair your controller with it as usual.
 2. Put the adapter in **Switch mode: hold View + LB for 3 seconds.**
-3. *"controller 1 (8BitDo (Switch mode)) found, press the Xbox button"* → press Xbox → *"controller 1 ready"*.
+3. *"GhostControl · Controller 1 — Press Xbox to connect"* → press Xbox → *"Connected"*.
 
 Your 8BitDo profile (toggled with LB + RB + L3 + R3) works as usual; see [Button mapping](#button-mapping) about stick inversion.
 
@@ -164,7 +164,7 @@ Your 8BitDo profile (toggled with LB + RB + L3 + R3) works as usual; see [Button
 
 ### Wired Xbox pad
 
-Plug it into any USB port. You get *"controller N (Xbox controller) found"*, then press the Xbox button.
+Plug it into any USB port. You get *"GhostControl · Controller N — Press Xbox to connect"*, then press the Xbox button.
 
 ### More players
 

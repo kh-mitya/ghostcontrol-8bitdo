@@ -22,6 +22,7 @@ unsigned gc_usb_inspect(int fd, struct gc_usb_identity *id) {
         dev.bDeviceClass == 8 || dev.bDeviceClass == 9)
         return GC_KIND_NONE;
     uint16_t vid = UGETW(dev.idVendor), pid = UGETW(dev.idProduct);
+    id->vid = vid; id->pid = pid;          /* for any device: scan() watches for IDLE */
     /* One descriptor read is enough for everything else on the bus. The
      * 8BitDo adapter changes PID when it changes mode, which re-enumerates it. */
     unsigned want = vid == 0x057e && pid == 0x2009 ? GC_KIND_SWITCH :

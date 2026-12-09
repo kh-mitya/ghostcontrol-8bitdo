@@ -63,5 +63,6 @@ static inline int gc_usb_parse_config(const uint8_t *p, size_t n, unsigned want,
     return found ? GC_USB_YES : GC_USB_NO;
 }
 
-/* Returns the controller kind (GC_KIND_*), GC_KIND_NONE for anything else. */
+/* Returns the controller kind (GC_KIND_*), GC_KIND_NONE for anything else;
+ * id->vid / id->pid are set for any device whose descriptor could be read. */
 unsigned gc_usb_inspect(int fd, struct gc_usb_identity *id);

@@ -118,10 +118,16 @@ size_t gc_log_snapshot(char *buf, size_t cap) {
     return tail_into(LOG_PATH, buf, n, half);
 }
 
-static void notify(const char *text) {
+/* A notification in two lines: "GhostControl" or "GhostControl · Controller N"
+ * (slot 0 = none), then what happened. */
+static void notify(int slot, const char *fmt, ...) {
     struct { char unk[45]; char message[3075]; } req;
     memset(&req, 0, sizeof(req));
-    snprintf(req.message, sizeof(req.message), "%s", text);
+    int n = snprintf(req.message, sizeof(req.message), slot ? "GhostControl \xc2\xb7 Controller %d\n" : "GhostControl\n", slot);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(req.message + n, sizeof(req.message) - (size_t)n, fmt, ap);
+    va_end(ap);
     sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
 
@@ -223,6 +229,8 @@ static void nap(struct slot *self, int ms) {
  * leaves a "who is using this controller" dialog nothing can answer. */
 static int g_pad_lost;       /* a pad exists whose id we never learned */
 static long g_dialog_until;  /* a new pad's "who is using" dialog may still be open */
+static int g_off_slot;       /* an adapter that just left USB, 0 = none (usb_gone) */
+static long g_off_at;
 
 static int klog_open(struct slot *self) {
     for (int i = 0; i < 50; i++) {                       /* busy: up to 5 s */
@@ -290,7 +298,7 @@ static int pad_create(struct slot *s) {
     int kfd = klog_open(s);
     if (kfd < 0) {
         gc_log("kernel log unavailable (errno %d): no pad created", errno);
-        notify(VERSION ": kernel log busy, retrying");
+        notify((int)(s - g_slots) + 1, "Could not connect, retrying in 10 s");
         return -1;
     }
     klog_read(s, kfd, 2000, 0, 300);       /* older ids are not ours */
@@ -301,7 +309,7 @@ static int pad_create(struct slot *s) {
     if (!id) {
         g_pad_lost = 1;
         gc_log("pad created (0x%08x) but its id never arrived: restart needed", (unsigned)ret);
-        notify(VERSION ": virtual pad lost, launch the payload again");
+        notify(0, "Connection failed. Restart GhostControl");
         return -1;
     }
     s->pad = (int32_t)(id & 0xffffffffu);
@@ -311,7 +319,8 @@ static int pad_create(struct slot *s) {
     return 0;
 }
 
-static void pad_delete(struct slot *s) {
+/* toast: what the user is told, NULL = nothing (rest mode, stop, shutdown). */
+static void pad_delete(struct slot *s, const char *toast) {
     if (s->pad < 0) return;
     int r = -1;
     for (int i = 0, tries = g_shutdown ? 2 : 10; i < tries && r != 0; i++) {
@@ -320,11 +329,7 @@ static void pad_delete(struct slot *s) {
     }
     gc_log("%s: pad deleted (0x%08x)", s->path, (unsigned)r);
     s->pad = -1;
-    if (!g_stop && !g_sleeping) {          /* unplugged, turned off, or its user signed out */
-        char msg[96];
-        snprintf(msg, sizeof(msg), VERSION ": controller %d disconnected", (int)(s - g_slots) + 1);
-        notify(msg);
-    }
+    if (toast && !g_stop && !g_sleeping) notify((int)(s - g_slots) + 1, "%s", toast);
 }
 
 /* ── Per-controller mapping ───────────────────────────────────────────────
@@ -423,9 +428,7 @@ static void cycle_profile(struct slot *s, int dir) {
     for (int i = 0; i < n; i++) if (strcmp(names[i], s->profile) == 0) cur = i;
     use_profile(s, names[(cur + dir + n) % n]);
     store_ctrl(s);
-    char msg[96];
-    snprintf(msg, sizeof(msg), "Controller %d: %s", (int)(s - g_slots) + 1, s->profile);
-    notify(msg);
+    notify((int)(s - g_slots) + 1, "Profile: %s", s->profile);
 }
 
 static void inject(struct slot *s, long now) {
@@ -440,8 +443,8 @@ static void inject(struct slot *s, long now) {
 
 /* Deletes the pad, keeps the controller: back to "found", the Xbox button
  * makes the pad again. */
-static void pad_drop(struct slot *s) {
-    pad_delete(s);
+static void pad_drop(struct slot *s, const char *toast) {
+    pad_delete(s, toast);
     s->user = -1; s->gone = 0;
     s->retry_at = 0;
     memset(&s->in, 0, sizeof(s->in));
@@ -461,7 +464,7 @@ static void pad_drop(struct slot *s) {
 static void *g_sysef;
 static long g_wake_at;
 
-static void slot_close(struct slot *s, const char *why);
+static void slot_close(struct slot *s, const char *why, const char *toast);
 
 static void power_tick(long now) {
     static long last;
@@ -484,7 +487,7 @@ static void power_tick(long now) {
             gc_log("rest mode (state 0x%llx): releasing the controllers", (unsigned long long)pat);
             g_sleeping = 1; g_wake_at = 0;
             for (int i = 0; i < MAX_SLOTS; i++)
-                if (g_slots[i].used) slot_close(&g_slots[i], "rest mode");
+                if (g_slots[i].used) slot_close(&g_slots[i], "rest mode", NULL);
         } else if (cur == STATE_WORKING && g_sleeping) {
             g_wake_at = now + 5000;    /* USB and the user service settle first; the screen takes as long */
         }
@@ -522,14 +525,14 @@ static void owners_tick(long now) {
             if (++s->gone < 2) continue;
             if (off) gc_log("%s: pad 0x%x turned off in the console's menu", s->path, (unsigned)s->pad);
             else gc_log("%s: pad 0x%x is no longer on the console (0x%08x)", s->path, (unsigned)s->pad, (unsigned)rc);
-            pad_drop(s);
+            pad_drop(s, off ? "Turned off from the console" : "Dropped by the console. Press Xbox");
             continue;
         }
         s->gone = 0;
         int32_t o = valid_user((int32_t)owner) ? (int32_t)owner : -1;
         if (o == -1 && s->user != -1) {
             gc_log("%s: user 0x%x signed out: pad released", s->path, (unsigned)s->user);
-            pad_drop(s);
+            pad_drop(s, "User signed out. Press Xbox to reconnect");
             continue;
         }
         if (o != s->user) {
@@ -575,7 +578,7 @@ static int open_in(int fd, struct usb_fs_endpoint *eps, int ep_max, unsigned ep,
     return 0;
 }
 
-static void slot_close(struct slot *s, const char *why) {
+static void slot_close(struct slot *s, const char *why, const char *toast) {
     struct usb_fs_stop stop = { .ep_index = 0 };
     struct usb_fs_close close_out = { .ep_index = 1 }, close_in = { .ep_index = 0 };
     struct usb_fs_uninit uninit = {0};
@@ -585,7 +588,7 @@ static void slot_close(struct slot *s, const char *why) {
     ioctl(s->fd, USB_FS_UNINIT, &uninit);
     close(s->fd);
     gc_log("%s: closed (%s)", s->path, why);
-    pad_delete(s);
+    pad_delete(s, toast);
     memset(s, 0, sizeof(*s));
     s->fd = -1; s->pad = -1;
 }
@@ -621,7 +624,7 @@ static int slot_open(struct slot *s, const char *path) {
     load_ctrl(s);
     snprintf(s->path, sizeof(s->path), "%s", path);
     if (maxpkt == 0 || maxpkt > 64 || (id.kind == GC_KIND_SWITCH && maxpkt != 64)) {
-        slot_close(s, "unexpected packet size");
+        slot_close(s, "unexpected packet size", NULL);
         return -1;
     }
     struct usb_fs_open o = { .ep_index = 1, .ep_no = id.out_ep, .max_bufsize = 64, .max_frames = 1 };
@@ -635,7 +638,7 @@ static int slot_open(struct slot *s, const char *path) {
         }
         s->hs = HS_WAIT_81_01; s->seq = 1;
     } else {
-        if (!s->out_open) { slot_close(s, "no OUT endpoint"); return -1; }
+        if (!s->out_open) { slot_close(s, "no OUT endpoint", NULL); return -1; }
         s->gip.vid = id.vid; s->gip.pid = id.pid;
         gip_start(fd, s->eps, &s->gip, now);
     }
@@ -645,10 +648,7 @@ static int slot_open(struct slot *s, const char *path) {
     s->last_rx = now_ms();
     gc_log("%s: %s %04x:%04x open, id %s, profile %s", path, kind_name(id.kind), id.vid, id.pid,
            s->ident, s->profile);
-    char msg[96];
-    snprintf(msg, sizeof(msg), VERSION ": controller %d (%s) found, press the Xbox button",
-             (int)(s - g_slots) + 1, kind_name(id.kind));
-    notify(msg);
+    notify((int)(s - g_slots) + 1, "Press Xbox to connect");
     return 0;
 }
 
@@ -673,9 +673,13 @@ static void scan(void) {
         if (!free_slot) break;
         int fd = open(path, O_RDONLY);
         if (fd < 0) continue;
-        struct gc_usb_identity id;
+        struct gc_usb_identity id = {0};
         unsigned kind = gc_usb_inspect(fd, &id);
         close(fd);
+        if (g_off_slot && id.vid == 0x2dc8 && id.pid == 0x3107) {
+            notify(g_off_slot, "Turned off");
+            g_off_slot = 0;
+        }
         if (!kind) continue;
         if (slot_open(free_slot, path) == 0) failed[0] = '\0';
         else if (strcmp(failed, path) != 0) {
@@ -697,9 +701,7 @@ static void maybe_create_pad(struct slot *s, long now) {
     long after = now_ms();
     g_dialog_until = after + 15000;
     s->last_rx = after;                    /* not polled while its pad was made */
-    char msg[96];
-    snprintf(msg, sizeof(msg), VERSION ": controller %d ready", (int)(s - g_slots) + 1);
-    notify(msg);
+    notify((int)(s - g_slots) + 1, "Connected");
 }
 
 static void handle_report(struct slot *s, long now) {
@@ -716,6 +718,16 @@ static void handle_report(struct slot *s, long now) {
     else inject(s, now);
 }
 
+/* Gone from USB. A wired pad was unplugged. The adapter also leaves when its
+ * pad is turned off, then comes back as 2dc8:3107 (IDLE): scan() looks for that
+ * for 2 s and says "Turned off", else the main loop says "Unplugged". */
+static void usb_gone(struct slot *s) {
+    if (s->id.kind == GC_KIND_SWITCH && s->pad >= 0) {
+        g_off_slot = (int)(s - g_slots) + 1; g_off_at = now_ms() + 2000;
+        slot_close(s, "controller disconnected", NULL);
+    } else slot_close(s, "controller disconnected", "Unplugged");
+}
+
 /* One step for one controller; returns 1 when a report came in. */
 static int slot_poll(struct slot *s, long now) {
     int got = 0;
@@ -725,7 +737,7 @@ static int slot_poll(struct slot *s, long now) {
         s->eps[0].aFrames = 0; s->eps[0].status = 0;
         struct usb_fs_start start = { .ep_index = 0 };
         if (ioctl(s->fd, USB_FS_START, &start) == 0) s->pending = 1;
-        else if (errno != EBUSY) { slot_close(s, "controller disconnected"); return 0; }
+        else if (errno != EBUSY) { usb_gone(s); return 0; }
     }
     if (s->pending) {
         struct usb_fs_complete c = { .ep_index = 0 };
@@ -736,17 +748,17 @@ static int slot_poll(struct slot *s, long now) {
                     s->errors = 0; s->last_rx = now; got = 1;
                     handle_report(s, now);
                 } else if (++s->errors >= 100) {
-                    slot_close(s, "USB errors"); return 0;
+                    slot_close(s, "USB errors", "Lost signal, reconnecting"); return 0;
                 }
             }
         } else if (errno != EBUSY) {
-            slot_close(s, "controller disconnected"); return 0;
+            usb_gone(s); return 0;
         }
     }
     /* The Switch protocol never goes quiet: silence means the adapter
      * stalled (rest mode, hub reset). Let go and find it again. */
     if (s->id.kind == GC_KIND_SWITCH && now - s->last_rx > 5000) {
-        slot_close(s, "no reports for 5 s"); return 0;
+        slot_close(s, "no reports for 5 s", "Lost signal, reconnecting"); return 0;
     }
     if (s->pad >= 0 && s->have_state && now - s->last_inject >= REPEAT_MS) inject(s, now);
     return got;
@@ -860,18 +872,18 @@ void gc_web_ready(void) {
 int main(void) {
     mkdir(DATA_DIR, 0755);
     int lock = open(LOCK_PATH, O_RDWR | O_CREAT, 0600);
-    if (lock < 0) { notify(VERSION ": cannot create lock file"); return 1; }
+    if (lock < 0) { notify(0, "Cannot start: storage not writable"); return 1; }
     if (flock(lock, LOCK_EX | LOCK_NB) != 0) {
         /* Already running: ask that instance to let go of USB, then take over. */
         int st = open(STOP_PATH, O_WRONLY | O_CREAT, 0600);
         if (st >= 0) close(st);
-        notify(VERSION ": restarting");
+        notify(0, "Restarting");
         int locked = 0;
         for (int i = 0; i < 200 && !locked; i++) {       /* up to 20 s */
             usleep(100000);
             locked = flock(lock, LOCK_EX | LOCK_NB) == 0;
         }
-        if (!locked) { notify(VERSION ": previous instance did not stop"); return 1; }
+        if (!locked) { notify(0, "Already running, could not restart"); return 1; }
     }
     unlink(STOP_PATH);
     signal(SIGTERM, on_term);
@@ -901,7 +913,7 @@ int main(void) {
         gc_log("mapping page: port %d busy (errno %d), retrying", WEB_PORT, errno);
     int sc = shortcut_install();
     if (sc) gc_log(sc > 0 ? "home-screen shortcut installed" : "home-screen shortcut failed (0x%08x)", (unsigned)sc);
-    notify(VERSION " started");
+    notify(0, "%s started", strrchr(VERSION, ' ') + 1);
 
     for (int i = 0; i < MAX_SLOTS; i++) { g_slots[i].fd = -1; g_slots[i].pad = -1; }
     long last_scan = now_ms() - 2000, last_stop_check = 0, last_web = 0;
@@ -911,13 +923,17 @@ int main(void) {
         for (int i = 0; i < MAX_SLOTS; i++) active += g_slots[i].used;
         watch_tick(now);
         if (g_stop) break;
-        if (now - last_scan >= 2000 && active < MAX_SLOTS && !g_sleeping) {
+        if (g_off_slot && now >= g_off_at) {
+            if (!g_sleeping) notify(g_off_slot, "Unplugged");
+            g_off_slot = 0;
+        }
+        if (now - last_scan >= (g_off_slot ? 250 : 2000) && active < MAX_SLOTS && !g_sleeping) {
             last_scan = now;
             scan();
             active = 0;
             for (int i = 0; i < MAX_SLOTS; i++) active += g_slots[i].used;
         }
-        if (!active) { wait_or_stop(2000); continue; }
+        if (!active) { wait_or_stop(g_off_slot ? 250 : 2000); continue; }
 
         int got = 0;
         for (int i = 0; i < MAX_SLOTS && !g_stop; i++)
@@ -934,10 +950,10 @@ int main(void) {
     }
 
     for (int i = 0; i < MAX_SLOTS; i++)
-        if (g_slots[i].used) slot_close(&g_slots[i], g_shutdown ? "console shutting down" : "stop requested");
+        if (g_slots[i].used) slot_close(&g_slots[i], g_shutdown ? "console shutting down" : "stop requested", NULL);
     gc_log(g_shutdown ? "stopped for the shutdown" : "stopped");
     unlink(STOP_PATH);
-    if (!g_shutdown) notify(VERSION " stopped");
+    if (!g_shutdown) notify(0, "Stopped");
     close(lock);
     return 0;
 }
