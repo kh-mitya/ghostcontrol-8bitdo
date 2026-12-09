@@ -51,6 +51,14 @@ static int listen_on(int port) {
     return 0;
 }
 
+/* Drops the listener; web_poll binds the port again at once. Rest mode can
+ * leave it dead: open, but nothing is ever accepted (Kraken Mount #110). */
+void web_rebind(void) {
+    if (g_listen >= 0) close(g_listen);
+    g_listen = -1;
+    g_retry_at.tv_sec -= 2;
+}
+
 /* -1 when the port is busy; web_poll keeps trying. */
 int web_start(int port) {
     g_port = port;
@@ -200,6 +208,7 @@ void web_poll(int timeout_ms) {
     }
     struct pollfd pf = { g_listen, POLLIN, 0 };
     if (poll(&pf, 1, timeout_ms) <= 0) return;
+    if (pf.revents & (POLLERR | POLLHUP | POLLNVAL)) { web_rebind(); return; }
     int c = accept(g_listen, NULL, NULL);
     if (c < 0) return;
     fcntl(c, F_SETFL, fcntl(c, F_GETFL) & ~O_NONBLOCK);

@@ -471,6 +471,7 @@ static void power_tick(long now) {
     if (g_sleeping && g_wake_at && now >= g_wake_at) {
         g_sleeping = 0; g_wake_at = 0;
         gc_log("rest mode left: looking for controllers again");
+        web_rebind();                      /* the listener may not survive rest mode */
     }
 }
 

@@ -9,6 +9,7 @@
 
 int web_start(int port);              /* 0 ok, else retried in web_poll */
 void web_poll(int timeout_ms);        /* wait for and serve one request */
+void web_rebind(void);                /* after rest mode: bind the port again */
 
 /* Provided by main.c. A controller is addressed by its slot (1-based) and its
  * id, so a request never lands on another controller that took the slot
