@@ -138,7 +138,7 @@ Add this project as a source once, and Payload Manager installs GhostControl and
    ```
    https://github.com/kh-mitya/ghostcontrol-8bitdo/releases/latest/download/payloads.json
    ```
-3. *GhostControl 8BitDo* shows in the catalog: install it and start it.
+3. *GhostControl 8BitDo* shows in the catalog with its own icon: install it and start it.
 
 ### By hand
 
