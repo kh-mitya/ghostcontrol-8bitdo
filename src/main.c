@@ -191,6 +191,7 @@ struct slot {
     long made_at;                    /* the bus is not asked about a pad younger than 3 s */
     int gone;                        /* bus reads in a row: turned off or no such device */
     long last_rx, last_inject, retry_at;
+    long announce_at;                /* "Press Xbox to connect", held back a second */
     struct gc_combo combo;
     char ident[48];                  /* stable controller id, file name of its settings */
     char profile[PROFILE_NAME_MAX + 1];
@@ -229,8 +230,6 @@ static void nap(struct slot *self, int ms) {
  * leaves a "who is using this controller" dialog nothing can answer. */
 static int g_pad_lost;       /* a pad exists whose id we never learned */
 static long g_dialog_until;  /* a new pad's "who is using" dialog may still be open */
-static int g_off_slot;       /* an adapter that just left USB, 0 = none (usb_gone) */
-static long g_off_at;
 
 static int klog_open(struct slot *self) {
     for (int i = 0; i < 50; i++) {                       /* busy: up to 5 s */
@@ -315,6 +314,7 @@ static int pad_create(struct slot *s) {
     s->pad = (int32_t)(id & 0xffffffffu);
     s->dev = id; s->made_at = now_ms(); s->gone = 0;
     s->user = -1;
+    s->announce_at = 0;                    /* the pad is the answer, no "Press Xbox" */
     gc_log("%s: pad 0x%llx made, owned by nobody yet", s->path, (unsigned long long)id);
     return 0;
 }
@@ -648,7 +648,10 @@ static int slot_open(struct slot *s, const char *path) {
     s->last_rx = now_ms();
     gc_log("%s: %s %04x:%04x open, id %s, profile %s", path, kind_name(id.kind), id.vid, id.pid,
            s->ident, s->profile);
-    notify((int)(s - g_slots) + 1, "Press Xbox to connect");
+    /* Said a second later and only if no pad is made meanwhile: the Xbox button
+     * is often already pressed, and "Press Xbox" followed by "Connected" a
+     * second later is noise. */
+    s->announce_at = now + 1000;
     return 0;
 }
 
@@ -676,10 +679,6 @@ static void scan(void) {
         struct gc_usb_identity id = {0};
         unsigned kind = gc_usb_inspect(fd, &id);
         close(fd);
-        if (g_off_slot && id.vid == 0x2dc8 && id.pid == 0x3107) {
-            notify(g_off_slot, "Turned off");
-            g_off_slot = 0;
-        }
         if (!kind) continue;
         if (slot_open(free_slot, path) == 0) failed[0] = '\0';
         else if (strcmp(failed, path) != 0) {
@@ -718,19 +717,19 @@ static void handle_report(struct slot *s, long now) {
     else inject(s, now);
 }
 
-/* Gone from USB. A wired pad was unplugged. The adapter also leaves when its
- * pad is turned off, then comes back as 2dc8:3107 (IDLE): scan() looks for that
- * for 2 s and says "Turned off", else the main loop says "Unplugged". */
+/* Gone from USB. A pad was unplugged, or the adapter's pad was turned off: USB
+ * cannot tell the two apart, so one text says both. */
 static void usb_gone(struct slot *s) {
-    if (s->id.kind == GC_KIND_SWITCH && s->pad >= 0) {
-        g_off_slot = (int)(s - g_slots) + 1; g_off_at = now_ms() + 2000;
-        slot_close(s, "controller disconnected", NULL);
-    } else slot_close(s, "controller disconnected", "Unplugged");
+    slot_close(s, "controller disconnected", "Turned off or unplugged");
 }
 
 /* One step for one controller; returns 1 when a report came in. */
 static int slot_poll(struct slot *s, long now) {
     int got = 0;
+    if (s->announce_at && now >= s->announce_at) {
+        s->announce_at = 0;
+        notify((int)(s - g_slots) + 1, "Press Xbox to connect");
+    }
     if (!s->pending) {
         s->bufp[0] = s->buf; s->lenv[0] = sizeof(s->buf);
         s->eps[0].ppBuffer = s->bufp; s->eps[0].pLength = s->lenv;
@@ -923,17 +922,13 @@ int main(void) {
         for (int i = 0; i < MAX_SLOTS; i++) active += g_slots[i].used;
         watch_tick(now);
         if (g_stop) break;
-        if (g_off_slot && now >= g_off_at) {
-            if (!g_sleeping) notify(g_off_slot, "Unplugged");
-            g_off_slot = 0;
-        }
-        if (now - last_scan >= (g_off_slot ? 250 : 2000) && active < MAX_SLOTS && !g_sleeping) {
+        if (now - last_scan >= 2000 && active < MAX_SLOTS && !g_sleeping) {
             last_scan = now;
             scan();
             active = 0;
             for (int i = 0; i < MAX_SLOTS; i++) active += g_slots[i].used;
         }
-        if (!active) { wait_or_stop(g_off_slot ? 250 : 2000); continue; }
+        if (!active) { wait_or_stop(2000); continue; }
 
         int got = 0;
         for (int i = 0; i < MAX_SLOTS && !g_stop; i++)
