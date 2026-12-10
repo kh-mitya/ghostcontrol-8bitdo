@@ -7,9 +7,38 @@
 #include <dev/usb/usb_endian.h>
 #include <sys/ioctl.h>
 
-/* Vendors whose wired pads speak GIP: Microsoft, PDP, PowerA, Hori. */
+/* Vendors whose wired pads speak GIP — and GIP is what the interface itself
+ * says: class 0xff, subclass 0x47, protocol 0xd0, read by gc_usb_parse_config
+ * below. The list is the wired id table of xone (github.com/medusalix/xone,
+ * transport/wired.c), which matches every one of these vendors together with
+ * exactly those interface criteria, so each entry has a device behind it that
+ * really speaks GIP. A vendor that only does XInput is not here: its pad fails
+ * the interface check anyway, and the entry would promise support we do not
+ * have. Microsoft is our own entry (xone matches its pads elsewhere). */
+static const struct { uint16_t vid; const char *name; } gip_vendors[] = {
+    { 0x045e, "Microsoft" },
+    { 0x0738, "Mad Catz" },
+    { 0x0e6f, "PDP" },
+    { 0x0f0d, "Hori" },
+    { 0x044f, "Thrustmaster" },
+    { 0x10f5, "Turtle Beach" },
+    { 0x1532, "Razer" },
+    { 0x20d6, "BDA" },
+    { 0x24c6, "PowerA" },
+    { 0x2dc8, "8BitDo" },
+    { 0x2e24, "Hyperkin" },
+    { 0x294b, "Snakebyte" },
+    { 0x2e95, "SCUF" },
+    { 0x2c16, "Priferential" },
+    { 0x3285, "Nacon" },
+    { 0x3537, "GameSir" },
+    { 0x0b05, "ASUS" },
+};
+
 static int gip_vendor(uint16_t vid) {
-    return vid == 0x045e || vid == 0x0e6f || vid == 0x24c6 || vid == 0x20d6 || vid == 0x0f0d;
+    for (unsigned i = 0; i < sizeof gip_vendors / sizeof gip_vendors[0]; i++)
+        if (gip_vendors[i].vid == vid) return 1;
+    return 0;
 }
 
 unsigned gc_usb_inspect(int fd, struct gc_usb_identity *id) {
