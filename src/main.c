@@ -192,6 +192,7 @@ struct slot {
     int gone;                        /* bus reads in a row: turned off or no such device */
     long last_rx, last_inject, retry_at;
     long announce_at;                /* "Press Xbox to connect", held back a second */
+    int swallow_guide;               /* the Xbox press that made the pad is not sent again */
     struct gc_combo combo;
     char ident[48];                  /* stable controller id, file name of its settings */
     char profile[PROFILE_NAME_MAX + 1];
@@ -434,6 +435,14 @@ static void cycle_profile(struct slot *s, int dir) {
 static void inject(struct slot *s, long now) {
     ScePadData p;
     struct gc_input in = s->in;
+    /* The press that made the pad has done its work (the console opened its
+     * dialog): sending it again, held, is read as a second PS press on a pad
+     * nobody owns yet and the console answers with its "not here" bubble. It is
+     * sent again only once the button has been released. */
+    if (s->swallow_guide) {
+        if (in.buttons & GI_BIT(GI_XBOX)) in.buttons &= ~GI_BIT(GI_XBOX);
+        else s->swallow_guide = 0;
+    }
     int dir = mapper_profile_combo(&s->guide, &in.buttons, now);
     if (dir) cycle_profile(s, dir);
     mapper_apply(&s->map, &in, &s->combo, now, &p);
@@ -699,6 +708,7 @@ static void maybe_create_pad(struct slot *s, long now) {
     if (pad_create(s) != 0) { s->retry_at = now_ms() + 10000; return; }
     long after = now_ms();
     g_dialog_until = after + 15000;
+    s->swallow_guide = 1;                  /* the press that made it is not sent again */
     s->last_rx = after;                    /* not polled while its pad was made */
     notify((int)(s - g_slots) + 1, "Connected");
 }
