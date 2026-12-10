@@ -330,6 +330,9 @@ static void pad_delete(struct slot *s, const char *toast) {
     }
     gc_log("%s: pad deleted (0x%08x)", s->path, (unsigned)r);
     s->pad = -1;
+    /* The dialog lives with the pad: once the pad is gone, a press of Xbox must
+     * make a new one at once, not wait out the window set for the old dialog. */
+    g_dialog_until = 0;
     if (toast && !g_stop && !g_sleeping) notify((int)(s - g_slots) + 1, "%s", toast);
 }
 
