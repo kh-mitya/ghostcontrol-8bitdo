@@ -1,11 +1,11 @@
 # ghostcontrol-8bitdo
 
-**Xbox controllers on a jailbroken PS5 — through the 8BitDo USB Adapter 2 or by wire — as real DualSense pads.**
+**Xbox and Switch controllers on a jailbroken PS5 — through the 8BitDo USB Adapter 2 or by cable — as real DualSense pads.**
 
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-PS5%20payload-003791)
 ![Tested](https://img.shields.io/badge/tested-PS5%20Slim%20FW%2012.60-success)
-![Version](https://img.shields.io/badge/version-0.5-informational)
+![Version](https://img.shields.io/badge/version-0.6-informational)
 
 A lightweight rework of [GhostControl](https://github.com/StonedModder/Ghostcontrol-PS5-USB-Controller-Patcher) by StonedModder.
 It was built mainly for one setup, an **Xbox Elite Series 2 on the 8BitDo USB Adapter 2**, and is meant to be
@@ -16,10 +16,19 @@ own browser, with profiles you switch from the controller.
 > **Homebrew.** This is an unofficial, community-made homebrew project. It is **not affiliated with, endorsed by or
 > connected to** Sony Interactive Entertainment, Microsoft / Xbox, Nintendo or 8BitDo in any way. See the [disclaimer](#disclaimer).
 
+## Three ways to connect
+
+All three work, one at a time or mixed. Whatever you plug in, the console sees a virtual DualSense:
+
+1. **8BitDo USB Adapter 2 in Switch mode** — any pad the adapter takes: Xbox Elite Series 2, Series X|S, One, Switch Pro, Joy-Con, 8BitDo pads. ✅ tested.
+2. **A wired Xbox pad** over its own USB protocol (GIP) — Xbox One, One S, Series X|S, Elite, Elite Series 2, Adaptive. ✅ tested (one pad).
+3. **A Switch Pro Controller, or any pad in Switch mode, by cable** — the same `057e:2009` protocol the adapter speaks. Should work: the adapter is the only one that has been on hardware.
+
 ---
 
 ## Contents
 
+- [Three ways to connect](#three-ways-to-connect)
 - [Features](#features)
 - [Supported controllers](#supported-controllers)
 - [Button mapping](#button-mapping)
@@ -57,11 +66,14 @@ own browser, with profiles you switch from the controller.
 
 ## Supported controllers
 
+Tested on a PS5 Slim: the 8BitDo adapter with an Xbox Elite Series 2, and a wired Xbox pad. A Switch Pro Controller
+by cable speaks exactly the adapter's protocol, but only the adapter itself has been on hardware so far.
+
 | Connection | Controllers | Status |
 |---|---|---|
 | **8BitDo USB Adapter 2**, Switch mode | Xbox Elite Series 2 | ✅ tested |
 | | Xbox Series X\|S, Xbox One (Bluetooth), Elite 2 Core, Adaptive, Switch Pro, Joy-Con, 8BitDo pads… (whatever the adapter pairs with) | should work: the payload only sees the adapter |
-| **USB cable**, Xbox (GIP) | Xbox One (all revisions), One S, Elite, Elite Series 2, Series X\|S, Adaptive | implemented, ⚠️ experimental |
+| **USB cable**, Xbox (GIP) | Xbox One (all revisions), One S, Elite, Elite Series 2, Series X\|S, Adaptive | ✅ tested |
 | | Licensed wired pads from PDP, PowerA, Hori | accepted, untested |
 | **USB cable**, Switch Pro protocol (`057e:2009`) | Nintendo Switch Pro Controller, 8BitDo pads in Switch mode | should work: same protocol as the adapter |
 
@@ -142,11 +154,11 @@ Add this project as a source once, and Payload Manager installs GhostControl and
 
 ### By hand
 
-1. Download `GC_v0.5_8bitdo.elf` from [Releases](../../releases). Keep the file name: Payload Manager reads it and shows the payload as **GC 8bitdo**, version **v0.5**.
+1. Download `GC_v0.6_8bitdo.elf` from [Releases](../../releases). Keep the file name: Payload Manager reads it and shows the payload as **GC 8bitdo**, version **v0.6**.
 2. Load it like any other payload:
    - **Payload Manager:** upload the ELF on its web page (port 8084) and start it from the list;
-   - **ELF loader** (port 9021): `nc -q0 <ps5-ip> 9021 < GC_v0.5_8bitdo.elf`.
-3. The notification *"GhostControl — v0.5 started"* appears, and on the first start a *GhostControl 8BitDo* tile appears in **Media**.
+   - **ELF loader** (port 9021): `nc -q0 <ps5-ip> 9021 < GC_v0.6_8bitdo.elf`.
+3. The notification *"GhostControl — v0.6 started"* appears, and on the first start a *GhostControl 8BitDo* tile appears in **Media**.
 
 The payload keeps running until the console reboots. Add it to your loader's autoload if you want it on every boot.
 
@@ -278,7 +290,8 @@ That took the code from ~5000 lines to ~1100 and the ELF from 327 KB to 154 KB (
   - the adapter reports every **8 ms** (Switch Pro emulation plus the Bluetooth hop); software cannot speed this up;
   - wired Xbox pads report every **4 ms**, the same as a DualSense over USB.
 - The adapter has no usable serial, so its profile is remembered per USB port: plugged into another port, it starts on Default.
-- Wired Xbox support and multiple controllers have not been tested on hardware yet. Reports are welcome.
+- Wired Xbox pads have been tested with one model; other wired pads, and mixes of more than two controllers, are welcome as reports.
+- Multiple controllers have been tested with two at once (the adapter plus a wired pad).
 
 ## Building
 
