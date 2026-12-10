@@ -54,7 +54,10 @@ unsigned gc_usb_inspect(int fd, struct gc_usb_identity *id) {
     id->vid = vid; id->pid = pid;          /* for any device: scan() watches for IDLE */
     /* One descriptor read is enough for everything else on the bus. The
      * 8BitDo adapter changes PID when it changes mode, which re-enumerates it. */
-    unsigned want = vid == 0x057e && pid == 0x2009 ? GC_KIND_SWITCH :
+    /* 057e:2009 is the Switch Pro (and the 8BitDo adapter in Switch mode); 2017,
+     * 2019 and 201a are the NSO pads (SNES, N64, Genesis): same protocol and the
+     * same reports, only another id. */
+    unsigned want = vid == 0x057e && (pid == 0x2009 || pid == 0x2017 || pid == 0x2019 || pid == 0x201a) ? GC_KIND_SWITCH :
                     gip_vendor(vid) ? GC_KIND_GIP : GC_KIND_NONE;
     if (want == GC_KIND_NONE) return GC_KIND_NONE;
     if (ioctl(fd, USB_GET_CONFIG_DESC, &active) != 0 ||
