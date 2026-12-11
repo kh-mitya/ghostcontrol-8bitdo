@@ -661,11 +661,130 @@ static void watch_tick(long now) {
 }
 
 /* ── USB ──────────────────────────────────────────────────────────────── */
-static const char *kind_name(unsigned kind) {
-    return kind == GC_KIND_SWITCH ? "8BitDo (Switch mode)" :
-           kind == GC_KIND_DS4 ? "DualShock 4" :
-           kind == GC_KIND_XINPUT ? "XInput controller" : "Xbox controller";
+static void xinput_wake_sequence(int fd, struct slot *s);
+
+/* One point where a read is armed. EBUSY means the previous transfer is still in
+ * the pipe: that is a pending read, not an absent one. 0: armed, -errno: dead. */
+static int read_arm(struct slot *s) {
+    struct usb_fs_start st = { .ep_index = 0 };
+    int r, err;
+    s->bufp[0] = s->buf; s->lenv[0] = sizeof(s->buf);
+    s->eps[0].ppBuffer = s->bufp; s->eps[0].pLength = s->lenv;
+    s->eps[0].aFrames = 0; s->eps[0].status = 0;
+    r = ioctl(s->fd, USB_FS_START, &st);
+    err = r ? errno : 0;
+    if (r == 0 || err == EBUSY) { s->pending = 1; return 0; }
+    return -err;
 }
+
+/* One point where a completion is collected. 1: a report sits in s->buf, 0: nothing
+ * this tick, -1: the bus is gone, -2: too many bad completions in a row. */
+static int read_reap(struct slot *s) {
+    struct usb_fs_complete c = { .ep_index = 0 };
+    int r = ioctl(s->fd, USB_FS_COMPLETE, &c), err = r ? errno : 0;
+    if (r != 0) return err == EBUSY ? 0 : -1;
+    if (c.ep_index != 0) return 0;
+    s->pending = 0;
+    if (s->eps[0].status == 0 && s->lenv[0] > 0) return 1;
+    return ++s->errors >= 100 ? -2 : 0;
+}
+
+/* The only door for writes to a pad: it pauses an armed read, sends, and arms the
+ * read again, so "nothing is sent while a read is in flight" cannot be forgotten. */
+static int pad_send(struct slot *s, const void *data, uint32_t len) {
+    int paused = 0, r;
+    if (s->pending) {
+        struct usb_fs_stop st = { .ep_index = 0 };
+        ioctl(s->fd, USB_FS_STOP, &st);
+        s->pending = 0;
+        paused = 1;
+    }
+    r = usb_send(s->fd, s->eps, data, len);
+    if (paused) read_arm(s);
+    return r;
+}
+
+/* One row per protocol: the only place that knows a kind's name and what it does
+ * differently. Adding a kind is adding a row, not hunting four branch chains. */
+struct pad_ops {
+    const char *name;
+    int (*open)(struct slot *s, int fd, const struct gc_usb_identity *id, long now);
+    int (*parse)(struct slot *s, uint32_t len, long now);
+    int any_button_makes_pad;      /* XInput: the pad appears on any press */
+    int silence_closes;            /* 5 s of silence means the device is gone */
+    int reopen_after_claim;        /* Switch: the HID driver takes the interface once */
+    uint16_t fixed_packet;         /* 0: anything up to 64 bytes */
+};
+
+static int open_switch(struct slot *s, int fd, const struct gc_usb_identity *id, long now) {
+    static const uint8_t handshake[] = { 0x80, 0x02 }, hid_only[] = { 0x80, 0x04 };
+    (void)fd; (void)id; (void)now;
+    if (s->out_open) {
+        pad_send(s, handshake, 2); nap(s, 30);
+        pad_send(s, hid_only, 2);  nap(s, 50);
+    }
+    s->hs = HS_WAIT_81_01;
+    s->seq = 1;
+    return 0;
+}
+static int open_gip(struct slot *s, int fd, const struct gc_usb_identity *id, long now) {
+    if (!s->out_open) { slot_close(s, "no OUT endpoint", NULL); return -1; }
+    s->gip.vid = id->vid; s->gip.pid = id->pid;
+    gip_start(fd, s->eps, &s->gip, now);
+    return 0;
+}
+static int open_ds4(struct slot *s, int fd, const struct gc_usb_identity *id, long now) {
+    int w;
+    /* Every non-Sony pad that speaks this report: a DualShock 4 clone the console
+     * does not know as its own, so its endpoints stay ours. */
+    gc_log("DS4 %04x:%04x (non-Sony) claimed", id->vid, id->pid);
+    s->trial_until = now + 1000;       /* a report in a second, or it is not a DS4 */
+    if (!s->out_open) return 0;
+    /* An earlier run can leave its motors latched, and only an output report stops
+     * them. */
+    w = ds4_stop_rumble(fd, s->eps);
+    if (w != 0) gc_log("%s: DualShock 4 stop frame -> %d", s->path, w);
+    return 0;
+}
+static int open_xinput(struct slot *s, int fd, const struct gc_usb_identity *id, long now) {
+    (void)id;
+    xinput_wake_sequence(fd, s);
+    s->xi_win_at = now;
+    s->trial_until = now + 1000;       /* same rule as DS4: a report, or it is not ours */
+    return 0;
+}
+static int parse_switch(struct slot *s, uint32_t len, long now) {
+    struct gc_input in = s->in;
+    (void)now;
+    if (switch_handle_packet(s->fd, s->eps, s->buf, len, &s->hs, &s->seq, &in) <= 0) return 0;
+    s->in = in;
+    return 1;
+}
+static int parse_gip(struct slot *s, uint32_t len, long now) {
+    return gip_handle_packet(s->fd, s->eps, s->buf, len, &s->gip, &s->in, now) > 0;
+}
+static int parse_ds4(struct slot *s, uint32_t len, long now) {
+    (void)now;
+    return ds4_handle_packet(s->buf, len, &s->in) > 0;
+}
+static int parse_xinput(struct slot *s, uint32_t len, long now) {
+    (void)now;
+    return xinput_handle_packet(s->buf, len, &s->in) > 0;
+}
+static const struct pad_ops g_ops[] = {
+    /* GC_KIND_NONE: never opened, only gives the default name */
+    { "Xbox controller",      NULL,         NULL,            0, 1, 0, 0 },
+    { "8BitDo (Switch mode)", open_switch,  parse_switch,   0, 1, 1, 64 },   /* GC_KIND_SWITCH */
+    { "Xbox controller",      open_gip,     parse_gip,      0, 0, 0, 0 },    /* GC_KIND_GIP */
+    { "DualShock 4",          open_ds4,     parse_ds4,      0, 1, 0, 0 },    /* GC_KIND_DS4 */
+    { "XInput controller",    open_xinput,  parse_xinput,   1, 0, 0, 0 },    /* GC_KIND_XINPUT */
+};
+static const struct pad_ops *ops_of(unsigned kind) {
+    return kind < sizeof g_ops / sizeof g_ops[0] ? &g_ops[kind] : &g_ops[0];
+}
+
+/* Said once, in two places (the scan and the start-up sweep): keep it in one string. */
+#define DS4_MAC_HINT "8BitDo in DS4 (Mac) mode — put it in Switch mode (View + LB) for full support"
 
 /* One line per device identity, not per scan: the guard sees the same keyboard
  * or headset every 2 s and the log is capped. */
@@ -711,19 +830,12 @@ static void xinput_wake_sequence(int fd, struct slot *s) {
     static const uint8_t led_off[3] = { 0x01, 0x03, 0x00 };
     static const uint8_t led_on[3] = { 0x01, 0x03, 0x02 };
     static const uint8_t stop[8] = { 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-    /* usb_send() reaps whatever completes first and throws away anything that is
-     * not its own OUT completion — so an armed read must be stopped before any
-     * send, or its completion is lost and the read is never re-armed. */
-    if (s->pending) {
-        struct usb_fs_stop st = { .ep_index = 0 };
-        ioctl(fd, USB_FS_STOP, &st);
-        s->pending = 0;
-    }
+    (void)fd;                     /* every write goes through pad_send, on the slot's fd */
     xinput_wake(fd);
     if (!s->out_open) return;
-    usb_send(fd, s->eps, led_off, sizeof led_off);
-    usb_send(fd, s->eps, led_on, sizeof led_on);
-    usb_send(fd, s->eps, stop, sizeof stop);
+    pad_send(s, led_off, sizeof led_off);
+    pad_send(s, led_on, sizeof led_on);
+    pad_send(s, stop, sizeof stop);
 }
 
 /* Identity check and detach happen on the same fd that is then used. */
@@ -790,8 +902,10 @@ static int slot_open(struct slot *s, const char *path) {
     int fd = -1;
     memset(s, 0, sizeof(*s));
     s->fd = -1; s->pad = -1; s->user = -1;
+    const struct pad_ops *ops = ops_of(0);
     if ((fd = open_controller(path, &id)) < 0) return -1;
-    if (id.kind == GC_KIND_SWITCH) {
+    ops = ops_of(id.kind);
+    if (ops->reopen_after_claim) {
         /* The console's HID driver takes the interface back once after the
          * first claim, so claim it, let go, and claim again (retrying the race). */
         struct usb_fs_uninit uninit = {0};
@@ -833,40 +947,14 @@ static int slot_open(struct slot *s, const char *path) {
     make_ident(fd, &id, s->ident, sizeof(s->ident));
     load_ctrl(s);
     snprintf(s->path, sizeof(s->path), "%s", path);
-    if (maxpkt == 0 || maxpkt > 64 || (id.kind == GC_KIND_SWITCH && maxpkt != 64)) {
+    if (maxpkt == 0 || maxpkt > 64 || (ops->fixed_packet && maxpkt != ops->fixed_packet)) {
         slot_close(s, "unexpected packet size", NULL);
         return -1;
     }
     struct usb_fs_open o = { .ep_index = 1, .ep_no = id.out_ep, .max_bufsize = 64, .max_frames = 1 };
     s->out_open = ioctl(fd, USB_FS_OPEN, &o) == 0;
     long now = now_ms();
-    if (id.kind == GC_KIND_SWITCH) {
-        static const uint8_t handshake[] = { 0x80, 0x02 }, hid_only[] = { 0x80, 0x04 };
-        if (s->out_open) {
-            usb_send(fd, s->eps, handshake, 2); nap(s, 30);
-            usb_send(fd, s->eps, hid_only, 2);  nap(s, 50);
-        }
-        s->hs = HS_WAIT_81_01; s->seq = 1;
-    } else if (id.kind == GC_KIND_GIP) {
-        if (!s->out_open) { slot_close(s, "no OUT endpoint", NULL); return -1; }
-        s->gip.vid = id.vid; s->gip.pid = id.pid;
-        gip_start(fd, s->eps, &s->gip, now);
-    } else if (id.kind == GC_KIND_DS4) {
-        /* Every non-Sony pad that speaks this report: a DualShock 4 clone the
-         * console does not know as its own, so its endpoints stay ours. */
-        gc_log("DS4 %04x:%04x (non-Sony) claimed", id.vid, id.pid);
-        s->trial_until = now + 1000;       /* a report in a second, or it is not a DS4 */
-    } else if (id.kind == GC_KIND_XINPUT) {
-        xinput_wake_sequence(fd, s);
-        s->xi_win_at = now;
-        s->trial_until = now + 1000;       /* a report in a second, or it is not ours */
-    }
-    /* DualShock 4 gets the same idea with its own report: an earlier run can leave
-     * its motors latched, and only an output report stops them. */
-    if (s->out_open && id.kind == GC_KIND_DS4) {
-        int w = ds4_stop_rumble(fd, s->eps);
-        if (w != 0) gc_log("%s: DualShock 4 stop frame -> %d", path, w);
-    }
+    if (ops->open && ops->open(s, fd, &id, now) != 0) return -1;
     /* DualShock 4 needs no handshake: it starts streaming report 0x01 on its
      * own, and the lightbar/rumble report 0x05 is not sent yet, so an OUT
      * endpoint is opened only if the device has one. */
@@ -874,7 +962,7 @@ static int slot_open(struct slot *s, const char *path) {
     s->eps[0].timeout = id.kind == GC_KIND_SWITCH ? 200 : 0;   /* GIP may stay silent */
     s->eps[0].flags = USB_FS_FLAG_SINGLE_SHORT_OK | USB_FS_FLAG_MULTI_SHORT_OK;
     s->last_rx = now_ms();
-    gc_log("%s: %s %04x:%04x open, id %s, profile %s", path, kind_name(id.kind), id.vid, id.pid,
+    gc_log("%s: %s %04x:%04x open, id %s, profile %s", path, ops->name, id.vid, id.pid,
            s->ident, s->profile);
     /* Said a second later and only if no pad is made meanwhile: the Xbox button
      * is often already pressed, and "Press Xbox" followed by "Connected" a
@@ -923,7 +1011,7 @@ static void scan(void) {
             }
             close(fd);
             if (strstr(man, "8BitDo") || strstr(prod, "8BitDo"))
-                note_once(path, &id, "8BitDo in DS4 (Mac) mode — put it in Switch mode (View + LB) for full support");
+                note_once(path, &id, DS4_MAC_HINT);
             else
                 note_once(path, &id, "Sony pad, left to the console (GC_DS4_TAKE_SONY=1 to take it)");
             continue;
@@ -946,8 +1034,8 @@ static void maybe_create_pad(struct slot *s, long now) {
     /* A Switch pad belongs to nobody until the Xbox press that the console answers
      * with "who is using this". An XInput pad sends only on change and may never
      * see a Guide press before the first game, so any button starts it. */
-    int wants = s->id.kind == GC_KIND_XINPUT ? s->in.buttons != 0
-                                             : (s->in.buttons & GI_BIT(GI_XBOX)) != 0;
+    int wants = ops_of(s->id.kind)->any_button_makes_pad ? s->in.buttons != 0
+                                                        : (s->in.buttons & GI_BIT(GI_XBOX)) != 0;
     if (!wants || g_pad_lost || g_pumping || now < s->retry_at) return;
     if (now < g_dialog_until) return;      /* one console dialog at a time */
     if (pad_create(s) != 0) { s->retry_at = now_ms() + 10000; return; }
@@ -959,18 +1047,8 @@ static void maybe_create_pad(struct slot *s, long now) {
 }
 
 static void handle_report(struct slot *s, long now) {
-    uint32_t len = s->lenv[0];
-    if (s->id.kind == GC_KIND_SWITCH) {
-        struct gc_input in = s->in;
-        if (switch_handle_packet(s->fd, s->eps, s->buf, len, &s->hs, &s->seq, &in) <= 0) return;
-        s->in = in;
-    } else if (s->id.kind == GC_KIND_DS4) {
-        if (ds4_handle_packet(s->buf, len, &s->in) <= 0) return;
-    } else if (s->id.kind == GC_KIND_XINPUT) {
-        if (xinput_handle_packet(s->buf, len, &s->in) <= 0) return;
-    } else if (gip_handle_packet(s->fd, s->eps, s->buf, len, &s->gip, &s->in, now) <= 0) {
-        return;
-    }
+    const struct pad_ops *ops = ops_of(s->id.kind);
+    if (!ops->parse || !ops->parse(s, s->lenv[0], now)) return;
     s->have_state = 1;
     if (s->pad < 0) maybe_create_pad(s, now);
     else inject(s, now);
@@ -1008,49 +1086,23 @@ static int slot_poll(struct slot *s, long now) {
         s->announce_at = 0;
         notify((int)(s - g_slots) + 1, "Press Xbox to connect");
     }
-    /* One read in flight, always. EBUSY here means the previous transfer has not
-     * been reaped yet — that is normal, not an error, and the next tick retries. */
-    if (!s->pending) {
-        s->bufp[0] = s->buf; s->lenv[0] = sizeof(s->buf);   /* 64 bytes, like the kernel */
-        s->eps[0].ppBuffer = s->bufp; s->eps[0].pLength = s->lenv;
-        s->eps[0].aFrames = 0; s->eps[0].status = 0;
-        struct usb_fs_start start = { .ep_index = 0 };
-        int r = ioctl(s->fd, USB_FS_START, &start), err = r ? errno : 0;
-        /* EBUSY is "the previous transfer is still in flight", so the completion
-         * belongs to a read that IS pending — treating it as "nothing pending"
-         * left the slot re-arming for ever and reaping nothing (the freeze). */
-        if (r == 0 || err == EBUSY) s->pending = 1;
-        else { usb_gone(s); return 0; }
-    }
+    /* One read in flight, always, and arming is the same for every protocol: the
+     * helper treats EBUSY as "the previous transfer is still in the pipe". */
+    if (!s->pending && read_arm(s) < 0) { usb_gone(s); return 0; }
     if (s->pending) {
-        struct usb_fs_complete c = { .ep_index = 0 };
-        int r = ioctl(s->fd, USB_FS_COMPLETE, &c), err = r ? errno : 0;
-        if (r == 0) {
-            if (c.ep_index == 0) {
-                s->pending = 0;
-                if (s->eps[0].status == 0 && s->lenv[0] > 0) {
-                    s->errors = 0; s->last_rx = now; got = 1;
-                    if (s->id.kind == GC_KIND_XINPUT) {
-                        s->xi_win_n++;
-
-                        /* Re-arm in the same tick: the pad sends every ~2 ms, one
-                         * read per main-loop pass would be too slow. */
-                        struct usb_fs_start again = { .ep_index = 0 };
-                        s->lenv[0] = sizeof(s->buf);
-                        s->eps[0].aFrames = 0;
-                        s->eps[0].status = 0;
-                        {
-                            int ar = ioctl(s->fd, USB_FS_START, &again);
-                            s->pending = ar == 0 || errno == EBUSY;
-                        }
-                    }
-                    handle_report(s, now);
-                } else if (++s->errors >= 100) {
-                    slot_close(s, "USB errors", "Lost signal, reconnecting"); return 0;
-                }
-            }
-        } else if (err != EBUSY) {
-            usb_gone(s); return 0;
+        int r = read_reap(s);
+        if (r < 0) {
+            if (r == -2) { slot_close(s, "USB errors", "Lost signal, reconnecting"); return 0; }
+            usb_gone(s);
+            return 0;
+        }
+        if (r == 1) {
+            s->errors = 0;
+            s->last_rx = now;
+            got = 1;
+            if (s->id.kind == GC_KIND_XINPUT) s->xi_win_n++;
+            handle_report(s, now);
+            read_arm(s);            /* the same tick for every kind */
         }
     }
     /* Taken on trial: a device whose interface looked right but that never sent a
@@ -1085,7 +1137,7 @@ static int slot_poll(struct slot *s, long now) {
      * silence means nothing at all. Its slot lives while the node is there and the
      * reads do not fail — a real unplug shows up as an error or as a node that is
      * gone or re-enumerated (both checked every 200 ms). */
-    if ((s->id.kind == GC_KIND_SWITCH || s->id.kind == GC_KIND_DS4) && now - s->last_rx > 5000) {
+    if (ops_of(s->id.kind)->silence_closes && now - s->last_rx > 5000) {
         slot_close(s, "no reports for 5 s", "Lost signal, reconnecting"); return 0;
     }
     if (s->pad >= 0 && s->have_state && now - s->last_inject >= REPEAT_MS) inject(s, now);
