@@ -74,6 +74,22 @@ extern int32_t sceKernelSendNotificationRequest(int, void *req, size_t size, int
 
 static long g_fast_until;             /* after a controller goes: look again quickly */
 static int g_take_sony;
+/* Devices taken on trial and found not to be what their interface claimed: not
+ * opened again in this run, so there is no reopen loop. */
+static struct { uint16_t vid, pid; } g_trial_bad[8];
+static int g_trial_bad_n;
+static int trial_seen(uint16_t vid, uint16_t pid) {
+    for (int i = 0; i < g_trial_bad_n; i++)
+        if (g_trial_bad[i].vid == vid && g_trial_bad[i].pid == pid) return 1;
+    return 0;
+}
+static void trial_mark(uint16_t vid, uint16_t pid) {
+    if (g_trial_bad_n < 8) {
+        g_trial_bad[g_trial_bad_n].vid = vid;
+        g_trial_bad[g_trial_bad_n].pid = pid;
+        g_trial_bad_n++;
+    }
+}
 
                /* GC_DS4_TAKE_SONY=1 or the take_sony file: claim Sony pads too */
 static volatile sig_atomic_t g_stop;
@@ -205,6 +221,7 @@ struct slot {
     int swallow_guide;               /* the Xbox press that made the pad is not sent again */
     long dev_mtime, mtime_check;     /* the node re-enumerates between adapter modes */
     long xi_win_at, xi_win_n;        /* reports in the last second */
+    long trial_until;                /* taken on trial: no report in 1 s, hand it back */
     int xi_stalled;                  /* a "stalled" line was said and not yet "resumed" */
     struct gc_combo combo;
     char ident[48];                  /* stable controller id, file name of its settings */
@@ -719,6 +736,8 @@ static int open_controller(const char *path, struct gc_usb_identity *id) {
         close(fd);
         return -1;
     }
+    if ((id->kind == GC_KIND_DS4 || id->kind == GC_KIND_XINPUT) &&
+        trial_seen(id->vid, id->pid)) { close(fd); return -1; }
     /* The console keeps the data endpoints of Sony's own pads (AnyPad leaves them
      * alone for the same reason, usb_pad.c:651); taking one only wins until the
      * system claims it back. Third-party DS4 clones are ours. */
@@ -836,9 +855,11 @@ static int slot_open(struct slot *s, const char *path) {
         /* Every non-Sony pad that speaks this report: a DualShock 4 clone the
          * console does not know as its own, so its endpoints stay ours. */
         gc_log("DS4 %04x:%04x (non-Sony) claimed", id.vid, id.pid);
+        s->trial_until = now + 1000;       /* a report in a second, or it is not a DS4 */
     } else if (id.kind == GC_KIND_XINPUT) {
         xinput_wake_sequence(fd, s);
         s->xi_win_at = now;
+        s->trial_until = now + 1000;       /* a report in a second, or it is not ours */
     }
     /* DualShock 4 gets the same idea with its own report: an earlier run can leave
      * its motors latched, and only an output report stops them. */
@@ -1031,6 +1052,17 @@ static int slot_poll(struct slot *s, long now) {
         } else if (err != EBUSY) {
             usb_gone(s); return 0;
         }
+    }
+    /* Taken on trial: a device whose interface looked right but that never sent a
+     * usable report is handed back once, and not retried in this run. */
+    if (s->trial_until && !s->have_state && now >= s->trial_until) {
+        const char *why = s->id.kind == GC_KIND_DS4 ? "not a DS4 (no report in 1 s)"
+                                                    : "not an XInput pad (no report in 1 s)";
+        s->trial_until = 0;
+        trial_mark(s->id.vid, s->id.pid);
+        gc_log("%s: %s", s->path, why);
+        slot_close(s, "no report in 1 s", NULL);
+        return 0;
     }
     /* One line per transition, never per second: a frozen pad has to be visible in
      * the log, and the last packet tells where it stopped. */

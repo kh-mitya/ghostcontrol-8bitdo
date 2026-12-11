@@ -144,12 +144,17 @@ unsigned gc_usb_inspect(int fd, struct gc_usb_identity *id) {
      * X-input mode (2dc8:3106) and an Xbox 360 pad are all over the map. The
      * interface is the evidence (ff/5d/01 with a short interrupt IN), so it is
      * tried last: a pad already known by its id is never taken for one. */
-    unsigned kinds[2] = { by_id, GC_KIND_XINPUT };
+    /* Order matters: an id says what a device is, so that goes first. Then DS4 by
+     * its HID interface alone — every dongle in DS4 mode looks like one, and the
+     * vendor is no help (GameSir, Brook, Nacon, Mayflash all differ). XInput last,
+     * because more than one pad claims that interface. */
+    unsigned kinds[3] = { by_id, GC_KIND_DS4, GC_KIND_XINPUT };
     int refused = 0;
-    for (unsigned i = 0; i < 2; i++) {
+    for (unsigned i = 0; i < 3; i++) {
         struct gc_usb_identity sel = {0};
         int r;
         if (!kinds[i]) continue;
+        if (i && kinds[i] == kinds[i - 1]) continue;
         r = try_kind(fd, &dev, &active, kinds[i], &sel);
         if (r < 0) refused = 1;
         if (r <= 0) continue;
