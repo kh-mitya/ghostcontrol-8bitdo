@@ -68,3 +68,6 @@ BACKLOG.md
 .serena/
 .specstory/
 .mcp.json
+
+# Host test builds
+tests/build/
