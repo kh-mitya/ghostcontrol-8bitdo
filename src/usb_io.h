@@ -7,10 +7,11 @@
 #include <dev/usb/usb.h>
 #include <dev/usb/usb_ioctl.h>
 
-/* Synchronous write on OUT (ep_index 1). It reaps whatever completes first, so an
- * armed IN read MUST be stopped before calling it: a swallowed IN completion leaves
- * the caller waiting for an event that has already happened. Completions for other
- * endpoints are dropped here. */
+/* Synchronous write on OUT (ep_index 1), for the protocol modules. It reaps whatever
+ * completes first and drops a foreign completion, so it is only safe while no IN
+ * transfer is queued — which holds inside a report handler, where the read was already
+ * collected. Everything main.c sends goes through pad_send, which keeps the IN
+ * completion for the next read instead of dropping it. */
 static inline int usb_send(int fd, struct usb_fs_endpoint *eps, const uint8_t *data, uint32_t len) {
     void *bufs[1] = { (void *)data };
     uint32_t lens[1] = { len };

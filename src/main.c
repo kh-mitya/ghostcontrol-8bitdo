@@ -201,7 +201,7 @@ static int wait_or_stop(int ms) {
 #define WEB_POLL_MS 20   /* how often the mapping page is served while playing */
 
 struct slot {
-    int used, fd, out_open, pending, errors;
+    int used, fd, out_open, in_pending, in_done, errors;
     struct gc_usb_identity id;
     char path[32];
     struct usb_fs_endpoint eps[2];   /* the kernel keeps pointers to these */
@@ -666,45 +666,77 @@ static void watch_tick(long now) {
 /* ── USB ──────────────────────────────────────────────────────────────── */
 static void xinput_wake_sequence(int fd, struct slot *s);
 
-/* One point where a read is armed. EBUSY means the previous transfer is still in
- * the pipe: that is a pending read, not an absent one. 0: armed, -errno: dead. */
-static int read_arm(struct slot *s) {
-    struct usb_fs_start st = { .ep_index = 0 };
-    int r, err;
-    s->bufp[0] = s->buf; s->lenv[0] = sizeof(s->buf);
-    s->eps[0].ppBuffer = s->bufp; s->eps[0].pLength = s->lenv;
-    s->eps[0].aFrames = 0; s->eps[0].status = 0;
-    r = ioctl(s->fd, USB_FS_START, &st);
-    err = r ? errno : 0;
-    if (r == 0 || err == EBUSY) { s->pending = 1; return 0; }
-    return -err;
-}
-
-/* One point where a completion is collected. 1: a report sits in s->buf, 0: nothing
- * this tick, -1: the bus is gone, -2: too many bad completions in a row. */
-static int read_reap(struct slot *s) {
-    struct usb_fs_complete c = { .ep_index = 0 };
-    int r = ioctl(s->fd, USB_FS_COMPLETE, &c), err = r ? errno : 0;
-    if (r != 0) return err == EBUSY ? 0 : -1;
-    if (c.ep_index != 0) return 0;
-    s->pending = 0;
-    if (s->eps[0].status == 0 && s->lenv[0] > 0) return 1;
-    return ++s->errors >= 100 ? -2 : 0;
-}
-
-/* The only door for writes to a pad: it pauses an armed read, sends, and arms the
- * read again, so "nothing is sent while a read is in flight" cannot be forgotten. */
-static int pad_send(struct slot *s, const void *data, uint32_t len) {
-    int paused = 0, r;
-    if (s->pending) {
-        struct usb_fs_stop st = { .ep_index = 0 };
-        ioctl(s->fd, USB_FS_STOP, &st);
-        s->pending = 0;
-        paused = 1;
+/* One read, one place. An IN transfer is queued with no kernel timeout and the next
+ * one is armed only after this one completes: a stop/restart window drops reports from
+ * pads that send on change (the 8BitGo dongle sends once per press, nothing in between).
+ * 0: nothing this tick, >0: a report sits in s->buf, -1: the bus is gone, -2: too many
+ * bad completions in a row. */
+#define READ_WAIT_MS 4
+static int slot_read(struct slot *s) {
+    struct usb_fs_endpoint *ep = &s->eps[0];
+    if (!s->in_pending) {
+        struct usb_fs_start st = { .ep_index = 0 };
+        s->bufp[0] = s->buf; s->lenv[0] = sizeof(s->buf);
+        ep->ppBuffer = s->bufp; ep->pLength = s->lenv;
+        ep->nFrames = 1; ep->timeout = 0; ep->aFrames = 0; ep->status = 0;
+        if (ioctl(s->fd, USB_FS_START, &st) != 0 && errno != EBUSY) return -1;
+        s->in_pending = 1;
     }
-    r = usb_send(s->fd, s->eps, data, len);
-    if (paused) read_arm(s);
-    return r;
+    int spins = READ_WAIT_MS / 4 + 1;
+    while (spins-- > 0) {
+        int done = s->in_done;
+        if (!done) {
+            struct usb_fs_complete c = { .ep_index = 0 };
+            if (ioctl(s->fd, USB_FS_COMPLETE, &c) == 0) {
+                /* The call reports whichever endpoint finished, not the one asked for. */
+                if (c.ep_index != 0) continue;
+                done = 1;
+            } else if (errno != EBUSY && errno != ETIMEDOUT && errno != EAGAIN && errno != EWOULDBLOCK) {
+                return -1;
+            }
+        }
+        if (done) {
+            s->in_done = 0;
+            s->in_pending = 0;
+            if (ep->status == 0) {
+                uint32_t n = s->lenv[0];
+                return (int)n;
+            }
+            return ++s->errors >= 100 ? -2 : 0;
+        }
+        struct timeval wait = { 0, READ_WAIT_MS * 1000 };
+        fd_set rset, wset;
+        FD_ZERO(&rset); FD_ZERO(&wset);
+        FD_SET(s->fd, &rset); FD_SET(s->fd, &wset);
+        select(s->fd + 1, &rset, &wset, NULL, &wait);
+    }
+    return 0;
+}
+
+/* The only door for writes to a pad. A completion for the IN endpoint is not thrown
+ * away: it is kept for the next slot_read, so a report that landed while we were
+ * writing is still handled. */
+static int pad_send(struct slot *s, const void *data, uint32_t len) {
+    struct usb_fs_endpoint *ep = &s->eps[1];
+    void *bufs[1] = { (void *)data };
+    uint32_t lens[1] = { len };
+    struct usb_fs_start st = { .ep_index = 1 };
+    int spins = 32;
+    ep->ppBuffer = bufs; ep->pLength = lens; ep->nFrames = 1;
+    ep->timeout = 150; ep->flags = 0; ep->aFrames = 0; ep->status = 0;
+    if (ioctl(s->fd, USB_FS_START, &st) != 0 && errno != EBUSY) return -ENODEV;
+    while (spins-- > 0) {
+        struct usb_fs_complete c = { .ep_index = 1 };
+        if (ioctl(s->fd, USB_FS_COMPLETE, &c) == 0) {
+            if (c.ep_index == 0) { s->in_done = 1; continue; }
+            return ep->status ? -EIO : 0;
+        }
+        if (errno != EBUSY && errno != ETIMEDOUT && errno != EAGAIN) return -errno;
+        usleep(4000);
+    }
+    struct usb_fs_stop stop = { .ep_index = 1 };
+    ioctl(s->fd, USB_FS_STOP, &stop);
+    return -EBUSY;
 }
 
 /* One row per protocol: the only place that knows a kind's name and what it does
@@ -1100,24 +1132,20 @@ static int slot_poll(struct slot *s, long now) {
         s->announce_at = 0;
         notify((int)(s - g_slots) + 1, "Press Xbox to connect");
     }
-    /* One read in flight, always, and arming is the same for every protocol: the
-     * helper treats EBUSY as "the previous transfer is still in the pipe". */
-    if (!s->pending && read_arm(s) < 0) { usb_gone(s); return 0; }
-    if (s->pending) {
-        int r = read_reap(s);
-        if (r < 0) {
-            if (r == -2) { slot_close(s, "USB errors", "Lost signal, reconnecting"); return 0; }
-            usb_gone(s);
-            return 0;
-        }
-        if (r == 1) {
-            s->errors = 0;
-            s->last_rx = now;
-            got = 1;
-            if (s->id.kind == GC_KIND_XINPUT) s->xi_win_n++;
-            handle_report(s, now);
-            read_arm(s);            /* the same tick for every kind */
-        }
+    /* One transfer at a time: this call re-arms only after the previous one completed,
+     * and it waits on the descriptor instead of asking COMPLETE in a loop. */
+    int n = slot_read(s);
+    if (n < 0) {
+        if (n == -2) { slot_close(s, "USB errors", "Lost signal, reconnecting"); return 0; }
+        usb_gone(s);
+        return 0;
+    }
+    if (n > 0) {
+        s->errors = 0;
+        s->last_rx = now;
+        got = 1;
+        if (s->id.kind == GC_KIND_XINPUT) s->xi_win_n++;
+        handle_report(s, now);
     }
     /* Taken on trial: a device whose interface looked right but that never sent a
      * usable report is handed back once, and not retried in this run. */
