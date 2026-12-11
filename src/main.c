@@ -213,6 +213,7 @@ struct slot {
     struct gc_input in;              /* latest controller state */
     int have_state;
     int pad;                         /* virtual pad handle, -1 = none */
+    int lost;                        /* a pad was made but its id never came: this slot is done */
     int32_t user;                    /* its owner as the console's bus says, -1 = nobody yet */
     uint64_t dev;                    /* the pad's id on the console's bus */
     long made_at;                    /* the bus is not asked about a pad younger than 3 s */
@@ -241,13 +242,15 @@ static struct slot g_slots[MAX_SLOTS];
  * never nested (a pad made or deleted from inside waits plainly), and not
  * while every controller is being released for rest mode or a stop. */
 static int slot_poll(struct slot *s, long now);
-static int g_pumping;
+/* Recursion guard, not pad state: a pad made or deleted while another slot waits
+ * polls the other slots, and one of them must not start the same dance again. */
+static int g_in_console;
 static void pump(struct slot *self) {
-    if (g_pumping || g_sleeping || g_stop) return;
-    g_pumping = 1;
+    if (g_in_console || g_sleeping || g_stop) return;
+    g_in_console = 1;
     for (int i = 0; i < MAX_SLOTS; i++)
         if (g_slots[i].used && &g_slots[i] != self) slot_poll(&g_slots[i], now_ms());
-    g_pumping = 0;
+    g_in_console = 0;
 }
 static void nap(struct slot *self, int ms) {
     for (; ms > 0; ms -= 4) {
@@ -262,8 +265,6 @@ static void nap(struct slot *self, int ms) {
  * reader, so it is held just for that moment. Without the log no pad is
  * made: a pad with an unknown id takes no input, cannot be deleted, and
  * leaves a "who is using this controller" dialog nothing can answer. */
-static int g_pad_lost;       /* a pad exists whose id we never learned */
-static long g_dialog_until;  /* a new pad's "who is using" dialog may still be open */
 
 static int klog_open(struct slot *self) {
     for (int i = 0; i < 50; i++) {                       /* busy: up to 5 s */
@@ -411,7 +412,7 @@ static int pad_create(struct slot *s) {
     uint64_t id = klog_read(s, kfd, 5000, 1, 0);
     close(kfd);
     if (!id) {
-        g_pad_lost = 1;
+        s->lost = 1;
         gc_log("pad created (0x%08x) but its id never arrived: restart needed", (unsigned)ret);
         notify(0, "Connection failed. Restart GhostControl");
         return -1;
@@ -434,9 +435,6 @@ static void pad_delete(struct slot *s, const char *toast) {
     }
     gc_log("%s: pad deleted (0x%08x)", s->path, (unsigned)r);
     s->pad = -1;
-    /* The dialog lives with the pad: once the pad is gone, a press of Xbox must
-     * make a new one at once, not wait out the window set for the old dialog. */
-    g_dialog_until = 0;
     if (toast && !g_stop && !g_sleeping) notify((int)(s - g_slots) + 1, "%s", toast);
 }
 
@@ -1074,6 +1072,16 @@ static void scan(void) {
  * with PS: other buttons do nothing until then, so a pad turned off or left
  * by its user stays off. The dialog it raises has a live controller to
  * answer it. */
+/* The console shows one "who is using this controller" dialog at a time, and a pad
+ * that was just made may still have one open. Instead of remembering a deadline, look
+ * at the pads that already exist: a young one means a dialog may still be up. */
+static int dialog_may_be_open(long now) {
+    for (int i = 0; i < MAX_SLOTS; i++)
+        if (g_slots[i].used && g_slots[i].pad >= 0 && now - g_slots[i].made_at < 15000)
+            return 1;
+    return 0;
+}
+
 static void maybe_create_pad(struct slot *s, long now) {
     /* The console turned this pad off with a button still held, and the reports keep
      * carrying it: a new pad waits for the release, then the usual press makes it. One
@@ -1086,11 +1094,10 @@ static void maybe_create_pad(struct slot *s, long now) {
      * with "who is using this". An XInput pad sends only on change and may never
      * see a Guide press before the first game, so any button starts it. */
     int wants = (s->in.buttons & ops_of(s->id.kind)->make_mask) != 0;
-    if (!wants || g_pad_lost || g_pumping || now < s->retry_at) return;
-    if (now < g_dialog_until) return;      /* one console dialog at a time */
+    if (!wants || s->lost || g_in_console || now < s->retry_at) return;
+    if (dialog_may_be_open(now)) return;   /* one console dialog at a time */
     if (pad_create(s) != 0) { s->retry_at = now_ms() + 10000; return; }
     long after = now_ms();
-    g_dialog_until = after + 15000;
     s->swallow_guide = 1;                  /* the press that made it is not sent again */
     s->last_rx = after;                    /* not polled while its pad was made */
     notify((int)(s - g_slots) + 1, "Connected");
