@@ -223,6 +223,7 @@ struct slot {
     long dev_mtime, mtime_check;     /* the node re-enumerates between adapter modes */
     long xi_win_at, xi_win_n;        /* reports in the last second */
     long trial_until;                /* taken on trial: no report in 1 s, hand it back */
+    int wait_release;                /* turned off from the console's menu: a new pad only after the release */
     int xi_stalled;                  /* a "stalled" line was said and not yet "resumed" */
     struct gc_combo combo;
     char ident[48];                  /* stable controller id, file name of its settings */
@@ -639,6 +640,7 @@ static void owners_tick(long now) {
             if (++s->gone < 2) continue;
             if (off) gc_log("%s: pad 0x%x turned off in the console's menu", s->path, (unsigned)s->pad);
             else gc_log("%s: pad 0x%x is no longer on the console (0x%08x)", s->path, (unsigned)s->pad, (unsigned)rc);
+            if (off) s->wait_release = 1;   /* the press that did it is still in the reports */
             pad_drop(s, off ? "Turned off from the console" : "Dropped by the console. Press Xbox");
             continue;
         }
@@ -1036,6 +1038,13 @@ static void scan(void) {
  * by its user stays off. The dialog it raises has a live controller to
  * answer it. */
 static void maybe_create_pad(struct slot *s, long now) {
+    /* The console turned this pad off with a button still held, and the reports keep
+     * carrying it: a new pad waits for the release, then the usual press makes it. One
+     * rule for every protocol, and no timer — only "everything is up". */
+    if (s->wait_release) {
+        if (s->in.buttons != 0) return;
+        s->wait_release = 0;
+    }
     /* A Switch pad belongs to nobody until the Xbox press that the console answers
      * with "who is using this". An XInput pad sends only on change and may never
      * see a Guide press before the first game, so any button starts it. */
