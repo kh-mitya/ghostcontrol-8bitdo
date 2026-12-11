@@ -664,8 +664,6 @@ static void watch_tick(long now) {
 }
 
 /* ── USB ──────────────────────────────────────────────────────────────── */
-static void xinput_wake_sequence(int fd, struct slot *s);
-
 /* One read, one place. An IN transfer is queued with no kernel timeout and the next
  * one is armed only after this one completes: a stop/restart window drops reports from
  * pads that send on change (the 8BitGo dongle sends once per press, nothing in between).
@@ -783,8 +781,10 @@ static int open_ds4(struct slot *s, int fd, const struct gc_usb_identity *id, lo
     return 0;
 }
 static int open_xinput(struct slot *s, int fd, const struct gc_usb_identity *id, long now) {
-    (void)id;
-    xinput_wake_sequence(fd, s);
+    (void)fd; (void)id;
+    /* Nothing is written to an XInput dongle: on a PS5 it streams as soon as the
+     * interface is claimed (measured on the console and against the same dongle on
+     * Linux), and the waking reports only confuse it. */
     s->xi_win_at = now;
     s->trial_until = now + 1000;       /* same rule as DS4: a report, or it is not ours */
     return 0;
@@ -857,25 +857,6 @@ static void usb_string(int fd, unsigned index, char *out, size_t cap) {
     out[n] = 0;
 }
 
-
-
-/* The wake a dormant XInput pad needs, exactly what the kernel does: LED off
- * 01 03 00 (may fail, ignored), player-1 LED 01 03 02, and the motors-off frame
- * 00 08 00 ... Nothing here has a non-zero motor, so it can be repeated safely. */
-static void xinput_wake_sequence(int fd, struct slot *s) {
-    static const uint8_t led_off[3] = { 0x01, 0x03, 0x00 };
-    static const uint8_t led_on[3] = { 0x01, 0x03, 0x02 };
-    static const uint8_t stop[8] = { 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-    int ctl, out = -1;
-    (void)fd;                     /* every write goes through pad_send, on the slot's fd */
-    ctl = xinput_wake(fd);
-    if (s->out_open) {
-        pad_send(s, led_off, sizeof led_off);
-        out = pad_send(s, led_on, sizeof led_on);
-        pad_send(s, stop, sizeof stop);
-    }
-    gc_log("%s: XInput wake: control %d, endpoint %d", s->path, ctl, out);
-}
 
 /* Identity check and detach happen on the same fd that is then used. */
 static int open_controller(const char *path, struct gc_usb_identity *id) {

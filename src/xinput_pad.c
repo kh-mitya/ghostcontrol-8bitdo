@@ -63,18 +63,3 @@ int xinput_handle_packet(const uint8_t *b, uint32_t len, struct gc_input *o) {
 }
 
 /* See xinput_pad.h: the class SET_REPORT the console accepts. */
-int xinput_wake(int fd) {
-    struct usb_ctl_request req;
-    uint8_t led[3] = { 0x01, 0x03, 0x02 };
-    int r;
-    memset(&req, 0, sizeof req);
-    req.ucr_data = led;
-    req.ucr_request.bmRequestType = 0x21;          /* host->dev, class, interface */
-    req.ucr_request.bRequest = 0x09;               /* SET_REPORT */
-    USETW(req.ucr_request.wValue, 0x0200);         /* output report, id 0 */
-    USETW(req.ucr_request.wIndex, 0x0000);
-    USETW(req.ucr_request.wLength, sizeof led);
-    errno = 0;
-    r = ioctl(fd, USB_DO_REQUEST, &req);
-    return r == 0 ? 0 : -errno;
-}

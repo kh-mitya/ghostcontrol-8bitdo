@@ -12,7 +12,6 @@
  * 0x21 / bRequest 0x09, wValue 0x0200, wIndex 0, 3 bytes 01 03 02 (the Xbox 360
  * player-1 LED). The vendor wake-up (0xc1/0x01) is refused here with errno 5 and is
  * not sent any more. 0 when accepted, otherwise a negative errno. */
-int xinput_wake(int fd);
 
 /* 1: out was filled with controller state; 0: not an input report */
 int xinput_handle_packet(const uint8_t *buf, uint32_t len, struct gc_input *out);
