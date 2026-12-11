@@ -53,6 +53,7 @@
 #define DATA_DIR  "/data/ghostpad"
 #define LOG_PATH  DATA_DIR "/ghostcontrol-8bitdo.log"
 #define LOG_MAX   (1024 * 1024)            /* bytes per run; the previous run is in .log.prev */
+#define IDLE_RELEASE_MS 60000              /* a dongle stays on USB when its pad is switched off; silence is the only hint */
 #define LOCK_PATH DATA_DIR "/gc_main.pid"   /* same lock as GhostControl 1.x */
 #define STOP_PATH DATA_DIR "/stop"
 #define PROFILES_DIR DATA_DIR "/profiles"
@@ -714,6 +715,7 @@ struct pad_ops {
     int silence_closes;            /* 5 s of silence means the device is gone */
     int reopen_after_claim;        /* Switch: the HID driver takes the interface once */
     uint16_t fixed_packet;         /* 0: anything up to 64 bytes */
+    long idle_release_ms;          /* silence after which the pad is let go; 0 = never */
 };
 
 static int open_switch(struct slot *s, int fd, const struct gc_usb_identity *id, long now) {
@@ -773,11 +775,11 @@ static int parse_xinput(struct slot *s, uint32_t len, long now) {
 }
 static const struct pad_ops g_ops[] = {
     /* GC_KIND_NONE: never opened, only gives the default name */
-    { "Xbox controller",      NULL,         NULL,            0, 1, 0, 0 },
-    { "8BitDo (Switch mode)", open_switch,  parse_switch,   0, 1, 1, 64 },   /* GC_KIND_SWITCH */
-    { "Xbox controller",      open_gip,     parse_gip,      0, 0, 0, 0 },    /* GC_KIND_GIP */
-    { "DualShock 4",          open_ds4,     parse_ds4,      0, 1, 0, 0 },    /* GC_KIND_DS4 */
-    { "XInput controller",    open_xinput,  parse_xinput,   1, 0, 0, 0 },    /* GC_KIND_XINPUT */
+    { "Xbox controller",      NULL,         NULL,            0, 1, 0, 0, 0 },
+    { "8BitDo (Switch mode)", open_switch,  parse_switch,   0, 1, 1, 64, 0 },           /* GC_KIND_SWITCH */
+    { "Xbox controller",      open_gip,     parse_gip,      0, 0, 0, 0, 0 },            /* GC_KIND_GIP */
+    { "DualShock 4",          open_ds4,     parse_ds4,      0, 1, 0, 0, 0 },            /* GC_KIND_DS4 */
+    { "XInput controller",    open_xinput,  parse_xinput,   1, 0, 0, 0, IDLE_RELEASE_MS }, /* GC_KIND_XINPUT */
 };
 static const struct pad_ops *ops_of(unsigned kind) {
     return kind < sizeof g_ops / sizeof g_ops[0] ? &g_ops[kind] : &g_ops[0];
@@ -830,12 +832,15 @@ static void xinput_wake_sequence(int fd, struct slot *s) {
     static const uint8_t led_off[3] = { 0x01, 0x03, 0x00 };
     static const uint8_t led_on[3] = { 0x01, 0x03, 0x02 };
     static const uint8_t stop[8] = { 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    int ctl, out = -1;
     (void)fd;                     /* every write goes through pad_send, on the slot's fd */
-    xinput_wake(fd);
-    if (!s->out_open) return;
-    pad_send(s, led_off, sizeof led_off);
-    pad_send(s, led_on, sizeof led_on);
-    pad_send(s, stop, sizeof stop);
+    ctl = xinput_wake(fd);
+    if (s->out_open) {
+        pad_send(s, led_off, sizeof led_off);
+        out = pad_send(s, led_on, sizeof led_on);
+        pad_send(s, stop, sizeof stop);
+    }
+    gc_log("%s: XInput wake: control %d, endpoint %d", s->path, ctl, out);
 }
 
 /* Identity check and detach happen on the same fd that is then used. */
@@ -1115,6 +1120,14 @@ static int slot_poll(struct slot *s, long now) {
         gc_log("%s: %s", s->path, why);
         slot_close(s, "no report in 1 s", NULL);
         return 0;
+    }
+    /* The dongle keeps sitting on USB after the pad is switched off, so silence is the
+     * only hint that nobody is holding it. Only the virtual pad goes: the device stays
+     * open with its endpoints and picks the next press up at once. */
+    if (ops_of(s->id.kind)->idle_release_ms && s->pad >= 0 &&
+        now - s->last_rx > ops_of(s->id.kind)->idle_release_ms) {
+        pad_drop(s, NULL);                 /* pad, owner and the stale input state all go */
+        gc_log("%s: xinput: idle 60 s, pad released", s->path);
     }
     /* One line per transition, never per second: a frozen pad has to be visible in
      * the log, and the last packet tells where it stopped. */
