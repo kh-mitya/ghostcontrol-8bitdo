@@ -754,7 +754,7 @@ struct pad_ops {
     const char *name;
     int (*open)(struct slot *s, int fd, const struct gc_usb_identity *id, long now);
     int (*parse)(struct slot *s, uint32_t len, long now);
-    int any_button_makes_pad;      /* XInput: the pad appears on any press */
+    int any_button_makes_pad;      /* unused: every kind waits for Guide now */
     int silence_closes;            /* 5 s of silence means the device is gone */
     int reopen_after_claim;        /* Switch: the HID driver takes the interface once */
     uint16_t fixed_packet;         /* 0: anything up to 64 bytes */
@@ -826,7 +826,9 @@ static const struct pad_ops g_ops[] = {
     { "8BitDo (Switch mode)", open_switch,  parse_switch,   0, 1, 1, 64, 0 },           /* GC_KIND_SWITCH */
     { "Xbox controller",      open_gip,     parse_gip,      0, 0, 0, 0, 0 },            /* GC_KIND_GIP */
     { "DualShock 4",          open_ds4,     parse_ds4,      0, 1, 0, 0, 0 },            /* GC_KIND_DS4 */
-    { "XInput controller",    open_xinput,  parse_xinput,   1, 0, 0, 0, IDLE_RELEASE_MS }, /* GC_KIND_XINPUT */
+    /* Guide only, as on Switch and DualShock 4: button-mashing after a log-out must not
+     * bring the pad back. */
+    { "XInput controller",    open_xinput,  parse_xinput,   0, 0, 0, 0, IDLE_RELEASE_MS }, /* GC_KIND_XINPUT */
 };
 static const struct pad_ops *ops_of(unsigned kind) {
     return kind < sizeof g_ops / sizeof g_ops[0] ? &g_ops[kind] : &g_ops[0];
