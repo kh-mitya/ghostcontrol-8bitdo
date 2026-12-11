@@ -224,8 +224,6 @@ struct slot {
     long xi_reopen_at;               /* when the next self-heal may run */
     int xi_reopen_n;                 /* reopens since the stream last worked */
     int xi_ever, xi_after_reopen;
-    uint8_t xi_last[20];             /* last report, for the stalled line */
-    unsigned xi_last_len;
     struct gc_combo combo;
     char ident[48];                  /* stable controller id, file name of its settings */
     char profile[PROFILE_NAME_MAX + 1];
@@ -1065,8 +1063,6 @@ static int slot_poll(struct slot *s, long now) {
                             gc_log("xinput: stream resumed after reopen");
                             s->xi_after_reopen = 0;
                         }
-                        s->xi_last_len = s->lenv[0] < sizeof s->xi_last ? s->lenv[0] : sizeof s->xi_last;
-                        memcpy(s->xi_last, s->buf, s->xi_last_len);
                         /* Re-arm in the same tick: the pad sends every ~2 ms, one
                          * read per main-loop pass would be too slow. */
                         struct usb_fs_start again = { .ep_index = 0 };
@@ -1088,14 +1084,10 @@ static int slot_poll(struct slot *s, long now) {
      * the log, and the last packet tells where it stopped. */
     if (s->id.kind == GC_KIND_XINPUT && now - s->xi_win_at >= 1000) {
         if (!s->xi_win_n && !s->xi_stalled) {
-            char hex[3 * 21]; int h = 0;
-            hex[0] = 0;
-            for (unsigned i = 0; i < s->xi_last_len && i < 20 && h + 4 < (int)sizeof hex; i++)
-                h += snprintf(hex + h, sizeof hex - (size_t)h, " %02x", s->xi_last[i]);
-            gc_log("xinput: stream stalled, last=%u bytes:%s", s->xi_last_len, hex);
+            gc_log("xinput: stream stalled");
             s->xi_stalled = 1;
         } else if (s->xi_win_n && s->xi_stalled) {
-            gc_log("xinput: stream resumed, %ld in last second", s->xi_win_n);
+            gc_log("xinput: stream resumed");
             s->xi_stalled = 0;
         }
         s->xi_win_at = now;
