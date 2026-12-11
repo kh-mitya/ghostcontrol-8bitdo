@@ -39,6 +39,8 @@
 #include "gc_types.h"
 #include "usb_guard.h"
 #include "switch_pad.h"
+#include "ds4_pad.h"
+#include "xinput_pad.h"
 #include "gip_pad.h"
 #include "usb_io.h"
 #include "mapper.h"
@@ -57,6 +59,10 @@
 #define CTRL_DIR     DATA_DIR "/controllers"   /* profile and labels of each controller seen */
 
 extern int32_t sceUserServiceInitialize(void *params);
+/* Login list and a handle lookup: the only way to see a virtual pad that this
+ * process did not create (a killed run leaves its pad in the system). */
+extern int32_t sceUserServiceGetLoginUserIdList(void *list);
+extern int32_t scePadGetHandle(int32_t userId, int32_t controllerType, int32_t index);
 extern int32_t sceKernelOpenEventFlag(void **ef, const char *name);
 extern int32_t sceKernelPollEventFlag(void *ef, uint64_t pattern, uint32_t mode, uint64_t *result);
 extern int32_t scePadInit(void);
@@ -66,6 +72,24 @@ extern int32_t scePadVirtualDeviceDeleteDevice(int32_t handle);
 extern int32_t scePadVirtualDeviceInsertData(int32_t handle, const void *data);
 extern int32_t sceKernelSendNotificationRequest(int, void *req, size_t size, int);
 
+static long g_fast_until;             /* after a controller goes: look again quickly */
+static int g_take_sony;
+/* XInput devices that stayed mute through every wake attempt in this run. */
+static struct { uint16_t vid, pid; } g_xi_mute[8];
+static int g_xi_mute_n;
+static int xinput_mute_seen(uint16_t vid, uint16_t pid) {
+    for (int i = 0; i < g_xi_mute_n; i++)
+        if (g_xi_mute[i].vid == vid && g_xi_mute[i].pid == pid) return 1;
+    return 0;
+}
+static void xinput_mute_add(uint16_t vid, uint16_t pid) {
+    if (g_xi_mute_n < 8) {
+        g_xi_mute[g_xi_mute_n].vid = vid;
+        g_xi_mute[g_xi_mute_n].pid = pid;
+        g_xi_mute_n++;
+    }
+}
+               /* GC_DS4_TAKE_SONY=1 or the take_sony file: claim Sony pads too */
 static volatile sig_atomic_t g_stop;
 static int g_shutdown;       /* the console is powering off or restarting */
 static int g_sleeping;       /* rest mode: no controller is opened until the wake settles */
@@ -193,6 +217,15 @@ struct slot {
     long last_rx, last_inject, retry_at;
     long announce_at;                /* "Press Xbox to connect", held back a second */
     int swallow_guide;               /* the Xbox press that made the pad is not sent again */
+    long dev_mtime, mtime_check;     /* the node re-enumerates between adapter modes */
+    long xi_win_at, xi_win_n;        /* reports in the last second */
+    int xi_stalled;                  /* a "stalled" line was said and not yet "resumed" */
+    long xi_total;                   /* reports since the last open */
+    long xi_reopen_at;               /* when the next self-heal may run */
+    int xi_reopen_n;                 /* reopens since the stream last worked */
+    int xi_ever, xi_after_reopen;
+    uint8_t xi_last[20];             /* last report, for the stalled line */
+    unsigned xi_last_len;
     struct gc_combo combo;
     char ident[48];                  /* stable controller id, file name of its settings */
     char profile[PROFILE_NAME_MAX + 1];
@@ -289,6 +322,77 @@ static uint64_t klog_read(struct slot *self, int fd, int timeout_ms, int want_id
 }
 
 static int valid_user(int32_t u) { return u != -1 && u != 0; }
+
+/* Diagnostic build 3: a killed run leaves its virtual pad in the system until the
+ * console reboots — the console still shows it in the user dialog and counts it
+ * as a pad, which is exactly what muddies the tests. Sweep them once, before this
+ * run creates anything of its own. A handle that is not a virtual pad (a real
+ * DualSense, say) makes the delete fail: that is logged and ignored. */
+static int purge_stale_pads(void) {
+    struct { int32_t userId[4]; } list;
+    int removed = 0;
+    memset(&list, 0, sizeof(list));
+    int32_t r = sceUserServiceGetLoginUserIdList(&list);
+    if (r != 0) {
+        gc_log("purge: user list failed 0x%08x, nothing removed", (unsigned)r);
+        return 0;
+    }
+    for (int u = 0; u < 4; u++) {
+        if (list.userId[u] < 0) continue;
+        for (int idx = 0; idx < 4; idx++) {
+            int32_t h = scePadGetHandle(list.userId[u], 3 /* DualSense */, idx);
+            if (h <= 0) continue;
+            int32_t d = scePadVirtualDeviceDeleteDevice(h);
+            if (d == 0) {
+                removed++;
+                gc_log("purge: user 0x%08x handle 0x%08x deleted", (unsigned)list.userId[u], (unsigned)h);
+            } else {
+                gc_log("purge: user 0x%08x handle 0x%08x failed 0x%08x", (unsigned)list.userId[u],
+                       (unsigned)h, (unsigned)d);
+            }
+        }
+    }
+    gc_log("purge: %d stale pads removed", removed);
+    return removed;
+}
+
+
+static void usb_string(int fd, unsigned index, char *out, size_t cap);
+static int open_in(int fd, struct usb_fs_endpoint *eps, int ep_max, unsigned ep, unsigned *maxpkt);
+
+/* What DualShock-4 style device is on the bus, and what we do
+ * with it. One line per device, once, at start. */
+static void ds4_report(void) {
+    DIR *dir = opendir("/dev");
+    struct dirent *e;
+    int found = 0;
+    while (dir && (e = readdir(dir)) != NULL) {
+        unsigned bus, addr; char extra, path[32];
+        if (sscanf(e->d_name, "ugen%u.%u%c", &bus, &addr, &extra) != 2 ||
+            (bus != 1 && bus != 2) || addr <= 1) continue;
+        if ((size_t)snprintf(path, sizeof(path), "/dev/%s", e->d_name) >= sizeof(path)) continue;
+        int fd = open(path, O_RDONLY);
+        struct usb_device_descriptor dev = {0};
+        char man[64] = "";
+        if (fd < 0) continue;
+        struct gc_usb_identity id = {0};
+        unsigned kind = gc_usb_inspect(fd, &id);
+        if (kind == GC_KIND_DS4 && id.sony && ioctl(fd, USB_GET_DEVICE_DESC, &dev) == 0)
+            usb_string(fd, dev.iManufacturer, man, sizeof man);
+        close(fd);
+        if (kind != GC_KIND_DS4) continue;
+        found++;
+        if (id.sony && !g_take_sony && strstr(man, "8BitDo"))
+            gc_log("ds4: %s 054c:%04x is the 8BitDo adapter in DS4 (Mac) mode — Switch mode (View + LB) is the supported one",
+                   path, id.pid);
+        else
+            gc_log("ds4: %s %04x:%04x %s", path, id.vid, id.pid,
+                   id.sony ? (g_take_sony ? "Sony pad, taken (flag set)" : "Sony pad, left to the console")
+                           : "third-party DualShock 4, ours");
+    }
+    if (dir) closedir(dir);
+    if (!found) gc_log("ds4: no DualShock 4 style pad on the bus at start");
+}
 
 /* As a DualSense: a new pad belongs to nobody. With someone signed in the
  * console asks "who is using this controller", answered with that pad; on
@@ -561,7 +665,96 @@ static void watch_tick(long now) {
 
 /* ── USB ──────────────────────────────────────────────────────────────── */
 static const char *kind_name(unsigned kind) {
-    return kind == GC_KIND_SWITCH ? "8BitDo (Switch mode)" : "Xbox controller";
+    return kind == GC_KIND_SWITCH ? "8BitDo (Switch mode)" :
+           kind == GC_KIND_DS4 ? "DualShock 4" :
+           kind == GC_KIND_XINPUT ? "XInput controller" : "Xbox controller";
+}
+
+/* One line per device identity, not per scan: the guard sees the same keyboard
+ * or headset every 2 s and the log is capped. */
+static void note_once(const char *path, const struct gc_usb_identity *id, const char *text) {
+    static struct { uint16_t vid, pid; } said[16];
+    static int n;
+    for (int i = 0; i < n; i++)
+        if (said[i].vid == id->vid && said[i].pid == id->pid) return;
+    if (n < 16) { said[n].vid = id->vid; said[n].pid = id->pid; n++; }
+    gc_log("%s: %04x:%04x: %s", path, id->vid, id->pid, text ? text : "no reason");
+}
+static void skip_note(const char *path, const struct gc_usb_identity *id) {
+    note_once(path, id, id->skip ? id->skip : "left alone");
+}
+
+/* ASCII of a USB string descriptor, or "" when it cannot be read. */
+static void usb_string(int fd, unsigned index, char *out, size_t cap) {
+    struct usb_gen_descriptor sd;
+    uint8_t raw[128];
+    size_t n = 0;
+    out[0] = 0;
+    if (!index || cap < 2) return;
+    memset(&sd, 0, sizeof sd);
+    memset(raw, 0, sizeof raw);
+    sd.ugd_data = raw;
+    sd.ugd_lang_id = 0x0409;                    /* en-US */
+    sd.ugd_maxlen = sizeof raw;
+    sd.ugd_string_index = (uint8_t)index;
+    if (ioctl(fd, USB_GET_STRING_DESC, &sd) != 0 || sd.ugd_actlen < 4) return;
+    for (unsigned i = 2; i + 1 < sd.ugd_actlen && n + 1 < cap; i += 2) {
+        unsigned c = raw[i] | ((unsigned)raw[i + 1] << 8);
+        if (c >= 0x20 && c < 0x7f) out[n++] = (char)c;
+    }
+    out[n] = 0;
+}
+
+
+
+/* The wake a dormant XInput pad needs, exactly what the kernel does: LED off
+ * 01 03 00 (may fail, ignored), player-1 LED 01 03 02, and the motors-off frame
+ * 00 08 00 ... Nothing here has a non-zero motor, so it can be repeated safely. */
+static void xinput_wake_sequence(int fd, struct slot *s) {
+    static const uint8_t led_off[3] = { 0x01, 0x03, 0x00 };
+    static const uint8_t led_on[3] = { 0x01, 0x03, 0x02 };
+    static const uint8_t stop[8] = { 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    /* usb_send() reaps whatever completes first and throws away anything that is
+     * not its own OUT completion — so an armed read must be stopped before any
+     * send, or its completion is lost and the read is never re-armed. */
+    if (s->pending) {
+        struct usb_fs_stop st = { .ep_index = 0 };
+        ioctl(fd, USB_FS_STOP, &st);
+        s->pending = 0;
+    }
+    xinput_wake(fd);
+    if (!s->out_open) return;
+    usb_send(fd, s->eps, led_off, sizeof led_off);
+    usb_send(fd, s->eps, led_on, sizeof led_on);
+    usb_send(fd, s->eps, stop, sizeof stop);
+}
+
+/* A first open straight after the adapter enumerates comes up and sends one report,
+ * then nothing; the same device opened again after a mode round-trip works. So the
+ * whole bus side is rebuilt: close the node, open it again, redo the wake, arm. */
+static int xinput_reopen(struct slot *s) {
+    struct usb_fs_stop st = { .ep_index = 0 };
+    struct usb_fs_close ci = { .ep_index = 0 }, co = { .ep_index = 1 };
+    struct usb_fs_uninit u = {0};
+    struct usb_fs_open o = { .ep_index = 1, .max_bufsize = 64, .max_frames = 1 };
+    unsigned maxpkt = 0;
+    int fd;
+    if (s->pending) { ioctl(s->fd, USB_FS_STOP, &st); s->pending = 0; }
+    ioctl(s->fd, USB_FS_CLOSE, &ci);
+    if (s->out_open) ioctl(s->fd, USB_FS_CLOSE, &co);
+    ioctl(s->fd, USB_FS_UNINIT, &u);
+    close(s->fd);
+    s->fd = -1;
+    s->out_open = 0;
+    fd = open(s->path, O_RDWR);
+    if (fd < 0) return -1;
+    if (open_in(fd, s->eps, 2, s->id.in_ep, &maxpkt) != 0) { close(fd); return -1; }
+    s->fd = fd;
+    o.ep_no = s->id.out_ep;
+    s->out_open = ioctl(fd, USB_FS_OPEN, &o) == 0;
+    s->in.lx = s->in.ly = s->in.rx = s->in.ry = 128;
+    xinput_wake_sequence(fd, s);          /* everything is sent before any read */
+    return 0;
 }
 
 /* Identity check and detach happen on the same fd that is then used. */
@@ -569,8 +762,23 @@ static int open_controller(const char *path, struct gc_usb_identity *id) {
     int fd = open(path, O_RDWR);
     if (fd < 0) return -1;
     int iface;
-    if (!gc_usb_inspect(fd, id) ||
-        (iface = (int)id->iface_index, ioctl(fd, USB_IFACE_DRIVER_DETACH, &iface) != 0)) {
+    if (!gc_usb_inspect(fd, id)) {
+        skip_note(path, id);
+        close(fd);
+        return -1;
+    }
+    if (id->kind == GC_KIND_XINPUT && xinput_mute_seen(id->vid, id->pid)) { close(fd); return -1; }
+    /* The console keeps the data endpoints of Sony's own pads (AnyPad leaves them
+     * alone for the same reason, usb_pad.c:651); taking one only wins until the
+     * system claims it back. Third-party DS4 clones are ours. */
+    if (id->kind == GC_KIND_DS4 && id->sony && !g_take_sony) {
+        id->skip = "Sony pad, left to the console (GC_DS4_TAKE_SONY=1 to take it)";
+        skip_note(path, id);
+        close(fd);
+        return -1;
+    }
+    iface = (int)id->iface_index;
+    if (ioctl(fd, USB_IFACE_DRIVER_DETACH, &iface) != 0) {
         close(fd);
         return -1;
     }
@@ -600,6 +808,7 @@ static void slot_close(struct slot *s, const char *why, const char *toast) {
     ioctl(s->fd, USB_FS_UNINIT, &uninit);
     close(s->fd);
     gc_log("%s: closed (%s)", s->path, why);
+    g_fast_until = now_ms() + 3000;    /* the adapter re-enumerates within a second */
     pad_delete(s, toast);
     memset(s, 0, sizeof(*s));
     s->fd = -1; s->pad = -1;
@@ -630,6 +839,25 @@ static int slot_open(struct slot *s, const char *path) {
         nap(s, 120);                       /* let a hub settle after the detach */
         if (open_in(fd, s->eps, 2, id.in_ep, &maxpkt) != 0) { close(fd); return -1; }
     }
+    {
+        /* The 8BitDo adapter shows up as a plain 360 pad (045e:028e) for about a
+         * second and then re-enumerates as 2dc8:3106. Say it, so the log reads. */
+        static struct { char path[32]; uint16_t vid, pid; } last;
+        if (last.path[0] && strcmp(last.path, path) == 0 && (last.vid != id.vid || last.pid != id.pid))
+            gc_log("%s: identity change %04x:%04x -> %04x:%04x", path, last.vid, last.pid, id.vid, id.pid);
+        snprintf(last.path, sizeof last.path, "%s", path);
+        last.vid = id.vid; last.pid = id.pid;
+    }
+    {
+        struct stat st;
+        if (stat(path, &st) == 0) s->dev_mtime = (long)st.st_mtime;
+    }
+    {
+        /* An endpoint can come back halted after a previous run aborted mid-read. */
+        struct usb_fs_clear_stall_sync cs0 = { .ep_index = 0 };
+        int cr = ioctl(fd, USB_FS_CLEAR_STALL_SYNC, &cs0);
+        if (cr != 0) gc_log("%s: clear stall on in 0x%02x -> %d errno %d", path, id.in_ep, cr, errno);
+    }
     s->fd = fd; s->id = id; s->used = 1;
     s->in.lx = s->in.ly = s->in.rx = s->in.ry = 128;   /* centred until the first report */
     make_ident(fd, &id, s->ident, sizeof(s->ident));
@@ -649,11 +877,28 @@ static int slot_open(struct slot *s, const char *path) {
             usb_send(fd, s->eps, hid_only, 2);  nap(s, 50);
         }
         s->hs = HS_WAIT_81_01; s->seq = 1;
-    } else {
+    } else if (id.kind == GC_KIND_GIP) {
         if (!s->out_open) { slot_close(s, "no OUT endpoint", NULL); return -1; }
         s->gip.vid = id.vid; s->gip.pid = id.pid;
         gip_start(fd, s->eps, &s->gip, now);
+    } else if (id.kind == GC_KIND_DS4) {
+        /* Every non-Sony pad that speaks this report: a DualShock 4 clone the
+         * console does not know as its own, so its endpoints stay ours. */
+        gc_log("DS4 %04x:%04x (non-Sony) claimed", id.vid, id.pid);
+    } else if (id.kind == GC_KIND_XINPUT) {
+        xinput_wake_sequence(fd, s);
+        s->xi_win_at = now;
+        s->xi_reopen_at = now + 1000;      /* fewer than two reports by then: reopen */
     }
+    /* DualShock 4 gets the same idea with its own report: an earlier run can leave
+     * its motors latched, and only an output report stops them. */
+    if (s->out_open && id.kind == GC_KIND_DS4) {
+        int w = ds4_stop_rumble(fd, s->eps);
+        if (w != 0) gc_log("%s: DualShock 4 stop frame -> %d", path, w);
+    }
+    /* DualShock 4 needs no handshake: it starts streaming report 0x01 on its
+     * own, and the lightbar/rumble report 0x05 is not sent yet, so an OUT
+     * endpoint is opened only if the device has one. */
     s->eps[0].nFrames = 1;
     s->eps[0].timeout = id.kind == GC_KIND_SWITCH ? 200 : 0;   /* GIP may stay silent */
     s->eps[0].flags = USB_FS_FLAG_SINGLE_SHORT_OK | USB_FS_FLAG_MULTI_SHORT_OK;
@@ -690,8 +935,29 @@ static void scan(void) {
         if (fd < 0) continue;
         struct gc_usb_identity id = {0};
         unsigned kind = gc_usb_inspect(fd, &id);
+        if (!kind) {
+            if (id.skip) skip_note(path, &id);
+            close(fd);
+            continue;
+        }
+        if (id.kind == GC_KIND_DS4 && id.sony && !g_take_sony) {
+            /* Refused here, before any open attempt: otherwise the scan reports a
+             * failure for a device we deliberately left alone. */
+            struct usb_device_descriptor dev = {0};
+            char man[64], prod[64];
+            man[0] = prod[0] = 0;
+            if (ioctl(fd, USB_GET_DEVICE_DESC, &dev) == 0) {
+                usb_string(fd, dev.iManufacturer, man, sizeof man);
+                usb_string(fd, dev.iProduct, prod, sizeof prod);
+            }
+            close(fd);
+            if (strstr(man, "8BitDo") || strstr(prod, "8BitDo"))
+                note_once(path, &id, "8BitDo in DS4 (Mac) mode — put it in Switch mode (View + LB) for full support");
+            else
+                note_once(path, &id, "Sony pad, left to the console (GC_DS4_TAKE_SONY=1 to take it)");
+            continue;
+        }
         close(fd);
-        if (!kind) continue;
         if (slot_open(free_slot, path) == 0) failed[0] = '\0';
         else if (strcmp(failed, path) != 0) {
             gc_log("%s: cannot open the controller (errno %d)", path, errno);
@@ -706,7 +972,12 @@ static void scan(void) {
  * by its user stays off. The dialog it raises has a live controller to
  * answer it. */
 static void maybe_create_pad(struct slot *s, long now) {
-    if (!(s->in.buttons & GI_BIT(GI_XBOX)) || g_pad_lost || g_pumping || now < s->retry_at) return;
+    /* A Switch pad belongs to nobody until the Xbox press that the console answers
+     * with "who is using this". An XInput pad sends only on change and may never
+     * see a Guide press before the first game, so any button starts it. */
+    int wants = s->id.kind == GC_KIND_XINPUT ? s->in.buttons != 0
+                                             : (s->in.buttons & GI_BIT(GI_XBOX)) != 0;
+    if (!wants || g_pad_lost || g_pumping || now < s->retry_at) return;
     if (now < g_dialog_until) return;      /* one console dialog at a time */
     if (pad_create(s) != 0) { s->retry_at = now_ms() + 10000; return; }
     long after = now_ms();
@@ -722,6 +993,10 @@ static void handle_report(struct slot *s, long now) {
         struct gc_input in = s->in;
         if (switch_handle_packet(s->fd, s->eps, s->buf, len, &s->hs, &s->seq, &in) <= 0) return;
         s->in = in;
+    } else if (s->id.kind == GC_KIND_DS4) {
+        if (ds4_handle_packet(s->buf, len, &s->in) <= 0) return;
+    } else if (s->id.kind == GC_KIND_XINPUT) {
+        if (xinput_handle_packet(s->buf, len, &s->in) <= 0) return;
     } else if (gip_handle_packet(s->fd, s->eps, s->buf, len, &s->gip, &s->in, now) <= 0) {
         return;
     }
@@ -737,39 +1012,141 @@ static void usb_gone(struct slot *s) {
 }
 
 /* One step for one controller; returns 1 when a report came in. */
+
 static int slot_poll(struct slot *s, long now) {
     int got = 0;
+    /* Diagnostic build: every adapter mode lives on the same ugen node and the
+     * node's mtime changes on every re-enumeration (W22 measured it: same inode,
+     * new mtime). That is a better marker than waiting for the 2 s scan. */
+    if (now >= s->mtime_check) {
+        struct stat st;
+        s->mtime_check = now + 200;
+        if (stat(s->path, &st) != 0) {
+            gc_log("%s: node gone, reopening at once", s->path);
+            slot_close(s, "unplugged", NULL);
+            return 0;
+        }
+        if (s->dev_mtime && (long)st.st_mtime != s->dev_mtime) {
+            gc_log("%s: node re-enumerated (mtime %ld -> %ld), reopening at once", s->path,
+                   s->dev_mtime, (long)st.st_mtime);
+            slot_close(s, "re-enumerated", NULL);
+            return 0;
+        }
+    }
     if (s->announce_at && now >= s->announce_at) {
         s->announce_at = 0;
         notify((int)(s - g_slots) + 1, "Press Xbox to connect");
     }
+    /* One read in flight, always. EBUSY here means the previous transfer has not
+     * been reaped yet — that is normal, not an error, and the next tick retries. */
     if (!s->pending) {
-        s->bufp[0] = s->buf; s->lenv[0] = sizeof(s->buf);
+        s->bufp[0] = s->buf; s->lenv[0] = sizeof(s->buf);   /* 64 bytes, like the kernel */
         s->eps[0].ppBuffer = s->bufp; s->eps[0].pLength = s->lenv;
         s->eps[0].aFrames = 0; s->eps[0].status = 0;
         struct usb_fs_start start = { .ep_index = 0 };
-        if (ioctl(s->fd, USB_FS_START, &start) == 0) s->pending = 1;
-        else if (errno != EBUSY) { usb_gone(s); return 0; }
+        int r = ioctl(s->fd, USB_FS_START, &start), err = r ? errno : 0;
+        if (r == 0) s->pending = 1;
+        else if (err != EBUSY) { usb_gone(s); return 0; }
     }
     if (s->pending) {
         struct usb_fs_complete c = { .ep_index = 0 };
-        if (ioctl(s->fd, USB_FS_COMPLETE, &c) == 0) {
+        int r = ioctl(s->fd, USB_FS_COMPLETE, &c), err = r ? errno : 0;
+        if (r == 0) {
             if (c.ep_index == 0) {
                 s->pending = 0;
                 if (s->eps[0].status == 0 && s->lenv[0] > 0) {
                     s->errors = 0; s->last_rx = now; got = 1;
+                    if (s->id.kind == GC_KIND_XINPUT) {
+                        s->xi_win_n++;
+                        s->xi_total++;
+                        s->xi_ever = 1;
+                        s->xi_reopen_n = 0;
+                        if (s->xi_after_reopen) {
+                            gc_log("xinput: stream resumed after reopen");
+                            s->xi_after_reopen = 0;
+                        }
+                        s->xi_last_len = s->lenv[0] < sizeof s->xi_last ? s->lenv[0] : sizeof s->xi_last;
+                        memcpy(s->xi_last, s->buf, s->xi_last_len);
+                        /* Re-arm in the same tick: the pad sends every ~2 ms, one
+                         * read per main-loop pass would be too slow. */
+                        struct usb_fs_start again = { .ep_index = 0 };
+                        s->lenv[0] = sizeof(s->buf);
+                        s->eps[0].aFrames = 0;
+                        s->eps[0].status = 0;
+                        s->pending = ioctl(s->fd, USB_FS_START, &again) == 0;
+                    }
                     handle_report(s, now);
                 } else if (++s->errors >= 100) {
                     slot_close(s, "USB errors", "Lost signal, reconnecting"); return 0;
                 }
             }
-        } else if (errno != EBUSY) {
+        } else if (err != EBUSY) {
             usb_gone(s); return 0;
         }
     }
-    /* The Switch protocol never goes quiet: silence means the adapter
-     * stalled (rest mode, hub reset). Let go and find it again. */
-    if (s->id.kind == GC_KIND_SWITCH && now - s->last_rx > 5000) {
+    /* One line per transition, never per second: a frozen pad has to be visible in
+     * the log, and the last packet tells where it stopped. */
+    if (s->id.kind == GC_KIND_XINPUT && now - s->xi_win_at >= 1000) {
+        if (!s->xi_win_n && !s->xi_stalled) {
+            char hex[3 * 21]; int h = 0;
+            hex[0] = 0;
+            for (unsigned i = 0; i < s->xi_last_len && i < 20 && h + 4 < (int)sizeof hex; i++)
+                h += snprintf(hex + h, sizeof hex - (size_t)h, " %02x", s->xi_last[i]);
+            gc_log("xinput: stream stalled, last=%u bytes:%s", s->xi_last_len, hex);
+            s->xi_stalled = 1;
+        } else if (s->xi_win_n && s->xi_stalled) {
+            gc_log("xinput: stream resumed, %ld in last second", s->xi_win_n);
+            s->xi_stalled = 0;
+        }
+        s->xi_win_at = now;
+        s->xi_win_n = 0;
+    }
+    /* A permanent watchdog, not just the first second: the stream can die at any
+     * moment (a sign-out and the next Guide press was enough). The virtual pad is
+     * NOT deleted on a heal — it stays owned by the user and comes alive again when
+     * the stream returns, otherwise the console would ask "who is using this" every
+     * time. Only after three failed heals is the pad dropped and the device set
+     * free. */
+    if (s->id.kind == GC_KIND_XINPUT && now >= s->xi_reopen_at) {
+        int stalled = s->xi_ever && now - s->last_rx > 1000;
+        int never = !s->xi_ever && s->xi_total < 2;
+        if (stalled || never) {
+            long silent = now - s->last_rx;
+            if (s->xi_reopen_n >= 3) {
+                /* Deleting a pad while the console has its "who is using this"
+                 * dialog up is the one thing that can leave the dialog hanging, so
+                 * the release waits for that window to close. */
+                if (now < g_dialog_until) {
+                    s->xi_reopen_at = g_dialog_until + 100;
+                } else {
+                    xinput_mute_add(s->id.vid, s->id.pid);
+                    gc_log("%s: XInput %04x:%04x silent after 3 reopens, released", s->path,
+                           s->id.vid, s->id.pid);
+                    slot_close(s, "silent", "Lost signal, reconnecting");
+                    return 0;
+                }
+            }
+            s->xi_reopen_n++;
+            s->xi_total = 0;
+            s->pending = 0;
+            if (xinput_reopen(s) == 0) {
+                gc_log("xinput: reopen %d (silent %ld ms)", s->xi_reopen_n, silent);
+                s->xi_after_reopen = 1;
+            } else {
+                gc_log("%s: xinput: reopen %d failed (errno %d)", s->path, s->xi_reopen_n, errno);
+            }
+            s->xi_reopen_at = now + 1500;
+        }
+    }
+    /* The Switch protocol and DualShock 4 never go quiet on their own: silence
+     * means the adapter stalled (rest mode, hub reset). Let go and find it
+     * again. A real DualShock 4 that the console has taken stays quiet for good,
+     * which is why Sony's own pads are not claimed at all. */
+    /* XInput is not in this list: the pad sends only on change, exactly like GIP, so
+     * silence means nothing at all. Its slot lives while the node is there and the
+     * reads do not fail — a real unplug shows up as an error or as a node that is
+     * gone or re-enumerated (both checked every 200 ms). */
+    if ((s->id.kind == GC_KIND_SWITCH || s->id.kind == GC_KIND_DS4) && now - s->last_rx > 5000) {
         slot_close(s, "no reports for 5 s", "Lost signal, reconnecting"); return 0;
     }
     if (s->pad >= 0 && s->have_state && now - s->last_inject >= REPEAT_MS) inject(s, now);
@@ -917,6 +1294,14 @@ int main(void) {
     sceUserServiceInitialize(NULL);
     int r1 = scePadInit(), r2 = scePadSetProcessPrivilege(1);
     if (r1 || r2) gc_log("scePadInit 0x%08x, privilege 0x%08x", (unsigned)r1, (unsigned)r2);
+    {
+        const char *v = getenv("GC_DS4_TAKE_SONY");
+        g_take_sony = (v && v[0] == '1') || access(DATA_DIR "/take_sony", F_OK) == 0;
+        gc_log("ds4: Sony pads %s", g_take_sony ? "taken (GC_DS4_TAKE_SONY is on)"
+                                                : "left to the console (GC_DS4_TAKE_SONY=1 to take them)");
+    }
+    purge_stale_pads();                    /* only ever before our first pad */
+    ds4_report();
     name_threads();                        /* after the libraries started theirs */
     int32_t efr = sceKernelOpenEventFlag(&g_sysef, "SceSystemStateMgrInfo");
     if (efr < 0) { g_sysef = NULL; gc_log("power state unavailable (0x%08x): no shutdown handling", (unsigned)efr); }
@@ -935,7 +1320,7 @@ int main(void) {
         for (int i = 0; i < MAX_SLOTS; i++) active += g_slots[i].used;
         watch_tick(now);
         if (g_stop) break;
-        if (now - last_scan >= 2000 && active < MAX_SLOTS && !g_sleeping) {
+        if (now - last_scan >= (now < g_fast_until ? 100 : 2000) && active < MAX_SLOTS && !g_sleeping) {
             last_scan = now;
             scan();
             active = 0;

@@ -7,8 +7,10 @@
 #include <dev/usb/usb.h>
 #include <dev/usb/usb_ioctl.h>
 
-/* Synchronous write on OUT (ep_index 1). Only called while no IN transfer is
- * pending, but completions name their endpoint, so others are skipped. */
+/* Synchronous write on OUT (ep_index 1). It reaps whatever completes first, so an
+ * armed IN read MUST be stopped before calling it: a swallowed IN completion leaves
+ * the caller waiting for an event that has already happened. Completions for other
+ * endpoints are dropped here. */
 static inline int usb_send(int fd, struct usb_fs_endpoint *eps, const uint8_t *data, uint32_t len) {
     void *bufs[1] = { (void *)data };
     uint32_t lens[1] = { len };
