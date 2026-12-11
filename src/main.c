@@ -53,7 +53,6 @@
 #define DATA_DIR  "/data/ghostpad"
 #define LOG_PATH  DATA_DIR "/ghostcontrol-8bitdo.log"
 #define LOG_MAX   (1024 * 1024)            /* bytes per run; the previous run is in .log.prev */
-#define READ_RESTART_MS 250                /* a pending read with no completion this long is lost */
 #define IDLE_RELEASE_MS 60000              /* a dongle stays on USB when its pad is switched off; silence is the only hint */
 #define LOCK_PATH DATA_DIR "/gc_main.pid"   /* same lock as GhostControl 1.x */
 #define STOP_PATH DATA_DIR "/stop"
@@ -224,8 +223,6 @@ struct slot {
     long dev_mtime, mtime_check;     /* the node re-enumerates between adapter modes */
     long xi_win_at, xi_win_n;        /* reports in the last second */
     long trial_until;                /* taken on trial: no report in 1 s, hand it back */
-    long arm_at;                     /* when the read was armed, for the restart watchdog */
-    int read_restarted;              /* a restart was said and no report has come since */
     int wait_release;                /* turned off from the console's menu: a new pad only after the release */
     int xi_stalled;                  /* a "stalled" line was said and not yet "resumed" */
     struct gc_combo combo;
@@ -679,7 +676,6 @@ static int read_arm(struct slot *s) {
     s->eps[0].aFrames = 0; s->eps[0].status = 0;
     r = ioctl(s->fd, USB_FS_START, &st);
     err = r ? errno : 0;
-    s->arm_at = now_ms();
     if (r == 0 || err == EBUSY) { s->pending = 1; return 0; }
     return -err;
 }
@@ -1107,19 +1103,6 @@ static int slot_poll(struct slot *s, long now) {
     /* One read in flight, always, and arming is the same for every protocol: the
      * helper treats EBUSY as "the previous transfer is still in the pipe". */
     if (!s->pending && read_arm(s) < 0) { usb_gone(s); return 0; }
-    /* A pending read that never completes is a lost transfer, not a slow one: START
-     * answering EBUSY on a transfer whose completion was already collected used to
-     * leave the slot waiting for ever. Drop it and arm a new one. */
-    if (s->pending && now - s->arm_at > READ_RESTART_MS) {
-        struct usb_fs_stop st = { .ep_index = 0 };
-        ioctl(s->fd, USB_FS_STOP, &st);
-        s->pending = 0;
-        if (!s->read_restarted) {
-            s->read_restarted = 1;
-            gc_log("%s: read restarted after %d ms without a completion", s->path, READ_RESTART_MS);
-        }
-        read_arm(s);
-    }
     if (s->pending) {
         int r = read_reap(s);
         if (r < 0) {
@@ -1130,7 +1113,6 @@ static int slot_poll(struct slot *s, long now) {
         if (r == 1) {
             s->errors = 0;
             s->last_rx = now;
-            s->read_restarted = 0;
             got = 1;
             if (s->id.kind == GC_KIND_XINPUT) s->xi_win_n++;
             handle_report(s, now);
