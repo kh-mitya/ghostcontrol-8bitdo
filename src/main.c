@@ -792,10 +792,12 @@ static int open_ds4(struct slot *s, int fd, const struct gc_usb_identity *id, lo
     return 0;
 }
 static int open_xinput(struct slot *s, int fd, const struct gc_usb_identity *id, long now) {
+    static const uint8_t led[3] = { 0x01, 0x03, 0x02 };
     (void)fd; (void)id;
-    /* Nothing is written to an XInput dongle: on a PS5 it streams as soon as the
-     * interface is claimed (measured on the console and against the same dongle on
-     * Linux), and the waking reports only confuse it. */
+    /* The one packet that starts the stream: 01 03 02 on the interrupt OUT (probed on
+     * the console: 749 reports a second with it, zero without). LED-off and the
+     * motors frame must never be sent — the dongle goes mute after LED-off. */
+    if (s->out_open) pad_send(s, led, sizeof led);
     s->xi_win_at = now;
     s->trial_until = now + 1000;       /* same rule as DS4: a report, or it is not ours */
     return 0;
