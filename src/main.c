@@ -74,21 +74,7 @@ extern int32_t sceKernelSendNotificationRequest(int, void *req, size_t size, int
 
 static long g_fast_until;             /* after a controller goes: look again quickly */
 static int g_take_sony;
-/* XInput devices that stayed mute through every wake attempt in this run. */
-static struct { uint16_t vid, pid; } g_xi_mute[8];
-static int g_xi_mute_n;
-static int xinput_mute_seen(uint16_t vid, uint16_t pid) {
-    for (int i = 0; i < g_xi_mute_n; i++)
-        if (g_xi_mute[i].vid == vid && g_xi_mute[i].pid == pid) return 1;
-    return 0;
-}
-static void xinput_mute_add(uint16_t vid, uint16_t pid) {
-    if (g_xi_mute_n < 8) {
-        g_xi_mute[g_xi_mute_n].vid = vid;
-        g_xi_mute[g_xi_mute_n].pid = pid;
-        g_xi_mute_n++;
-    }
-}
+
                /* GC_DS4_TAKE_SONY=1 or the take_sony file: claim Sony pads too */
 static volatile sig_atomic_t g_stop;
 static int g_shutdown;       /* the console is powering off or restarting */
@@ -220,10 +206,6 @@ struct slot {
     long dev_mtime, mtime_check;     /* the node re-enumerates between adapter modes */
     long xi_win_at, xi_win_n;        /* reports in the last second */
     int xi_stalled;                  /* a "stalled" line was said and not yet "resumed" */
-    long xi_total;                   /* reports since the last open */
-    long xi_reopen_at;               /* when the next self-heal may run */
-    int xi_reopen_n;                 /* reopens since the stream last worked */
-    int xi_ever, xi_after_reopen;
     struct gc_combo combo;
     char ident[48];                  /* stable controller id, file name of its settings */
     char profile[PROFILE_NAME_MAX + 1];
@@ -727,34 +709,6 @@ static void xinput_wake_sequence(int fd, struct slot *s) {
     usb_send(fd, s->eps, stop, sizeof stop);
 }
 
-/* A first open straight after the adapter enumerates comes up and sends one report,
- * then nothing; the same device opened again after a mode round-trip works. So the
- * whole bus side is rebuilt: close the node, open it again, redo the wake, arm. */
-static int xinput_reopen(struct slot *s) {
-    struct usb_fs_stop st = { .ep_index = 0 };
-    struct usb_fs_close ci = { .ep_index = 0 }, co = { .ep_index = 1 };
-    struct usb_fs_uninit u = {0};
-    struct usb_fs_open o = { .ep_index = 1, .max_bufsize = 64, .max_frames = 1 };
-    unsigned maxpkt = 0;
-    int fd;
-    if (s->pending) { ioctl(s->fd, USB_FS_STOP, &st); s->pending = 0; }
-    ioctl(s->fd, USB_FS_CLOSE, &ci);
-    if (s->out_open) ioctl(s->fd, USB_FS_CLOSE, &co);
-    ioctl(s->fd, USB_FS_UNINIT, &u);
-    close(s->fd);
-    s->fd = -1;
-    s->out_open = 0;
-    fd = open(s->path, O_RDWR);
-    if (fd < 0) return -1;
-    if (open_in(fd, s->eps, 2, s->id.in_ep, &maxpkt) != 0) { close(fd); return -1; }
-    s->fd = fd;
-    o.ep_no = s->id.out_ep;
-    s->out_open = ioctl(fd, USB_FS_OPEN, &o) == 0;
-    s->in.lx = s->in.ly = s->in.rx = s->in.ry = 128;
-    xinput_wake_sequence(fd, s);          /* everything is sent before any read */
-    return 0;
-}
-
 /* Identity check and detach happen on the same fd that is then used. */
 static int open_controller(const char *path, struct gc_usb_identity *id) {
     int fd = open(path, O_RDWR);
@@ -765,7 +719,6 @@ static int open_controller(const char *path, struct gc_usb_identity *id) {
         close(fd);
         return -1;
     }
-    if (id->kind == GC_KIND_XINPUT && xinput_mute_seen(id->vid, id->pid)) { close(fd); return -1; }
     /* The console keeps the data endpoints of Sony's own pads (AnyPad leaves them
      * alone for the same reason, usb_pad.c:651); taking one only wins until the
      * system claims it back. Third-party DS4 clones are ours. */
@@ -886,7 +839,6 @@ static int slot_open(struct slot *s, const char *path) {
     } else if (id.kind == GC_KIND_XINPUT) {
         xinput_wake_sequence(fd, s);
         s->xi_win_at = now;
-        s->xi_reopen_at = now + 1000;      /* fewer than two reports by then: reopen */
     }
     /* DualShock 4 gets the same idea with its own report: an earlier run can leave
      * its motors latched, and only an output report stops them. */
@@ -1043,8 +995,11 @@ static int slot_poll(struct slot *s, long now) {
         s->eps[0].aFrames = 0; s->eps[0].status = 0;
         struct usb_fs_start start = { .ep_index = 0 };
         int r = ioctl(s->fd, USB_FS_START, &start), err = r ? errno : 0;
-        if (r == 0) s->pending = 1;
-        else if (err != EBUSY) { usb_gone(s); return 0; }
+        /* EBUSY is "the previous transfer is still in flight", so the completion
+         * belongs to a read that IS pending — treating it as "nothing pending"
+         * left the slot re-arming for ever and reaping nothing (the freeze). */
+        if (r == 0 || err == EBUSY) s->pending = 1;
+        else { usb_gone(s); return 0; }
     }
     if (s->pending) {
         struct usb_fs_complete c = { .ep_index = 0 };
@@ -1056,20 +1011,17 @@ static int slot_poll(struct slot *s, long now) {
                     s->errors = 0; s->last_rx = now; got = 1;
                     if (s->id.kind == GC_KIND_XINPUT) {
                         s->xi_win_n++;
-                        s->xi_total++;
-                        s->xi_ever = 1;
-                        s->xi_reopen_n = 0;
-                        if (s->xi_after_reopen) {
-                            gc_log("xinput: stream resumed after reopen");
-                            s->xi_after_reopen = 0;
-                        }
+
                         /* Re-arm in the same tick: the pad sends every ~2 ms, one
                          * read per main-loop pass would be too slow. */
                         struct usb_fs_start again = { .ep_index = 0 };
                         s->lenv[0] = sizeof(s->buf);
                         s->eps[0].aFrames = 0;
                         s->eps[0].status = 0;
-                        s->pending = ioctl(s->fd, USB_FS_START, &again) == 0;
+                        {
+                            int ar = ioctl(s->fd, USB_FS_START, &again);
+                            s->pending = ar == 0 || errno == EBUSY;
+                        }
                     }
                     handle_report(s, now);
                 } else if (++s->errors >= 100) {
@@ -1092,43 +1044,6 @@ static int slot_poll(struct slot *s, long now) {
         }
         s->xi_win_at = now;
         s->xi_win_n = 0;
-    }
-    /* A permanent watchdog, not just the first second: the stream can die at any
-     * moment (a sign-out and the next Guide press was enough). The virtual pad is
-     * NOT deleted on a heal — it stays owned by the user and comes alive again when
-     * the stream returns, otherwise the console would ask "who is using this" every
-     * time. Only after three failed heals is the pad dropped and the device set
-     * free. */
-    if (s->id.kind == GC_KIND_XINPUT && now >= s->xi_reopen_at) {
-        int stalled = s->xi_ever && now - s->last_rx > 1000;
-        int never = !s->xi_ever && s->xi_total < 2;
-        if (stalled || never) {
-            long silent = now - s->last_rx;
-            if (s->xi_reopen_n >= 3) {
-                /* Deleting a pad while the console has its "who is using this"
-                 * dialog up is the one thing that can leave the dialog hanging, so
-                 * the release waits for that window to close. */
-                if (now < g_dialog_until) {
-                    s->xi_reopen_at = g_dialog_until + 100;
-                } else {
-                    xinput_mute_add(s->id.vid, s->id.pid);
-                    gc_log("%s: XInput %04x:%04x silent after 3 reopens, released", s->path,
-                           s->id.vid, s->id.pid);
-                    slot_close(s, "silent", "Lost signal, reconnecting");
-                    return 0;
-                }
-            }
-            s->xi_reopen_n++;
-            s->xi_total = 0;
-            s->pending = 0;
-            if (xinput_reopen(s) == 0) {
-                gc_log("xinput: reopen %d (silent %ld ms)", s->xi_reopen_n, silent);
-                s->xi_after_reopen = 1;
-            } else {
-                gc_log("%s: xinput: reopen %d failed (errno %d)", s->path, s->xi_reopen_n, errno);
-            }
-            s->xi_reopen_at = now + 1500;
-        }
     }
     /* The Switch protocol and DualShock 4 never go quiet on their own: silence
      * means the adapter stalled (rest mode, hub reset). Let go and find it
