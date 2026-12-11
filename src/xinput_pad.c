@@ -61,5 +61,3 @@ int xinput_handle_packet(const uint8_t *b, uint32_t len, struct gc_input *o) {
     o->ry = (uint8_t)(255u - stick(axis16(b + 12)));
     return 1;
 }
-
-/* See xinput_pad.h: the class SET_REPORT the console accepts. */
