@@ -223,6 +223,7 @@ struct slot {
     long dev_mtime, mtime_check;     /* the node re-enumerates between adapter modes */
     long xi_win_at, xi_win_n;        /* reports in the last second */
     long trial_until;                /* taken on trial: no report in 1 s, hand it back */
+    int first_arm;                   /* the first arming after open aborts a stale transfer */
     int wait_release;                /* turned off from the console's menu: a new pad only after the release */
     int xi_stalled;                  /* a "stalled" line was said and not yet "resumed" */
     struct gc_combo combo;
@@ -677,7 +678,17 @@ static int slot_read(struct slot *s) {
         s->bufp[0] = s->buf; s->lenv[0] = sizeof(s->buf);
         ep->ppBuffer = s->bufp; ep->pLength = s->lenv;
         ep->nFrames = 1; ep->timeout = 0; ep->aFrames = 0; ep->status = 0;
-        if (ioctl(s->fd, USB_FS_START, &st) != 0 && errno != EBUSY) return -1;
+        int r = ioctl(s->fd, USB_FS_START, &st);
+        if (r != 0 && errno == EBUSY && s->first_arm) {
+            /* EBUSY on the very first arming is not a transfer of ours: it is the one
+             * the dead instance left behind. Abort it and try once more. */
+            struct usb_fs_stop stop = { .ep_index = 0 };
+            ioctl(s->fd, USB_FS_STOP, &stop);
+            r = ioctl(s->fd, USB_FS_START, &st);
+            if (r == 0) gc_log("%s: stale transfer on 0x%02x cleared", s->path, s->id.in_ep);
+        }
+        s->first_arm = 0;
+        if (r != 0 && errno != EBUSY) return -1;
         s->in_pending = 1;
     }
     int spins = READ_WAIT_MS / 4 + 1;
@@ -973,6 +984,15 @@ static int slot_open(struct slot *s, const char *path) {
     }
     struct usb_fs_open o = { .ep_index = 1, .ep_no = id.out_ep, .max_bufsize = 64, .max_frames = 1 };
     s->out_open = ioctl(fd, USB_FS_OPEN, &o) == 0;
+    {
+        /* A previous run of this payload can be killed without releasing its read, and
+         * then a transfer sits in the kernel for ever: it never completes and every
+         * arming answers EBUSY. Abort whatever is queued before we arm our own. */
+        struct usb_fs_stop stop_in = { .ep_index = 0 }, stop_out = { .ep_index = 1 };
+        ioctl(fd, USB_FS_STOP, &stop_in);
+        if (s->out_open) ioctl(fd, USB_FS_STOP, &stop_out);
+        s->first_arm = 1;
+    }
     long now = now_ms();
     if (ops->open && ops->open(s, fd, &id, now) != 0) return -1;
     /* DualShock 4 needs no handshake: it starts streaming report 0x01 on its
@@ -1365,7 +1385,10 @@ int main(void) {
     }
 
     for (int i = 0; i < MAX_SLOTS; i++)
-        if (g_slots[i].used) slot_close(&g_slots[i], g_shutdown ? "console shutting down" : "stop requested", NULL);
+        if (g_slots[i].used) {
+            gc_log("%s: endpoints released on exit", g_slots[i].path);
+            slot_close(&g_slots[i], g_shutdown ? "console shutting down" : "stop requested", NULL);
+        }
     gc_log(g_shutdown ? "stopped for the shutdown" : "stopped");
     unlink(STOP_PATH);
     if (!g_shutdown) notify(0, "Stopped");
