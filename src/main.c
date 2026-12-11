@@ -754,7 +754,7 @@ struct pad_ops {
     const char *name;
     int (*open)(struct slot *s, int fd, const struct gc_usb_identity *id, long now);
     int (*parse)(struct slot *s, uint32_t len, long now);
-    int any_button_makes_pad;      /* unused: every kind waits for Guide now */
+    unsigned make_mask;            /* which presses make the pad */
     int silence_closes;            /* 5 s of silence means the device is gone */
     int reopen_after_claim;        /* Switch: the HID driver takes the interface once */
     uint16_t fixed_packet;         /* 0: anything up to 64 bytes */
@@ -822,13 +822,13 @@ static int parse_xinput(struct slot *s, uint32_t len, long now) {
 }
 static const struct pad_ops g_ops[] = {
     /* GC_KIND_NONE: never opened, only gives the default name */
-    { "Xbox controller",      NULL,         NULL,            0, 1, 0, 0, 0 },
-    { "8BitDo (Switch mode)", open_switch,  parse_switch,   0, 1, 1, 64, 0 },           /* GC_KIND_SWITCH */
-    { "Xbox controller",      open_gip,     parse_gip,      0, 0, 0, 0, 0 },            /* GC_KIND_GIP */
-    { "DualShock 4",          open_ds4,     parse_ds4,      0, 1, 0, 0, 0 },            /* GC_KIND_DS4 */
-    /* Guide only, as on Switch and DualShock 4: button-mashing after a log-out must not
-     * bring the pad back. */
-    { "XInput controller",    open_xinput,  parse_xinput,   0, 0, 0, 0, IDLE_RELEASE_MS }, /* GC_KIND_XINPUT */
+    { "Xbox controller",      NULL,         NULL,            GI_BIT(GI_XBOX),                 1, 0, 0, 0 },
+    { "8BitDo (Switch mode)", open_switch,  parse_switch,   GI_BIT(GI_XBOX),                 1, 1, 64, 0 },  /* GC_KIND_SWITCH */
+    { "Xbox controller",      open_gip,     parse_gip,      GI_BIT(GI_XBOX),                 0, 0, 0, 0 },   /* GC_KIND_GIP */
+    { "DualShock 4",          open_ds4,     parse_ds4,      GI_BIT(GI_XBOX),                 1, 0, 0, 0 },   /* GC_KIND_DS4 */
+    /* Guide may be missing on some XInput pads, so Start makes the pad too. Nothing else
+     * does: A, B or a stick after a log-out must not bring it back. */
+    { "XInput controller",    open_xinput,  parse_xinput,   GI_BIT(GI_XBOX) | GI_BIT(GI_MENU), 0, 0, 0, IDLE_RELEASE_MS }, /* GC_KIND_XINPUT */
 };
 static const struct pad_ops *ops_of(unsigned kind) {
     return kind < sizeof g_ops / sizeof g_ops[0] ? &g_ops[kind] : &g_ops[0];
@@ -1085,8 +1085,7 @@ static void maybe_create_pad(struct slot *s, long now) {
     /* A Switch pad belongs to nobody until the Xbox press that the console answers
      * with "who is using this". An XInput pad sends only on change and may never
      * see a Guide press before the first game, so any button starts it. */
-    int wants = ops_of(s->id.kind)->any_button_makes_pad ? s->in.buttons != 0
-                                                        : (s->in.buttons & GI_BIT(GI_XBOX)) != 0;
+    int wants = (s->in.buttons & ops_of(s->id.kind)->make_mask) != 0;
     if (!wants || g_pad_lost || g_pumping || now < s->retry_at) return;
     if (now < g_dialog_until) return;      /* one console dialog at a time */
     if (pad_create(s) != 0) { s->retry_at = now_ms() + 10000; return; }
