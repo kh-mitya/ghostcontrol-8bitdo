@@ -48,6 +48,14 @@ static inline int gc_usb_is_idle_adapter(uint16_t vid, uint16_t pid) {
     return vid == 0x2dc8 && (pid == 0x3107 || pid == 0x207d);
 }
 
+/* Native Sony USB devices (DualSense 054c:0ce6, Edge 054c:0df2, Access 054c:0e5f, ...)
+ * are driven by the console directly and must not fall through to generic HID.
+ * Sony DS4 PIDs stay handled via GC_KIND_DS4 + sony=1. */
+static inline int gc_usb_is_sony_native(uint16_t vid, uint16_t pid) {
+    if (vid != 0x054c) return 0;
+    return pid != 0x05c4 && pid != 0x09cc && pid != 0x0ba0;
+}
+
 /* Known GIP vendors (wired Xbox One / Series protocol, interface ff/47/d0). */
 static inline int gc_usb_gip_vendor(uint16_t vid) {
     switch (vid) {
