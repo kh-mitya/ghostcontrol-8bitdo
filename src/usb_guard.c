@@ -103,6 +103,10 @@ static unsigned inspect(int fd, struct gc_usb_identity *id, int want_iface) {
         id->skip = "8BitDo adapter idle (no controller)";
         return GC_KIND_NONE;
     }
+    if (gc_usb_is_sony_native(vid, pid)) {
+        id->skip = "Sony native device (left to console)";
+        return GC_KIND_NONE;
+    }
     int sony = 0;
     unsigned by_id = gc_usb_kind_by_id(vid, pid, &sony);
     if (ioctl(fd, USB_GET_CONFIG_DESC, &active) != 0 ||

@@ -81,6 +81,13 @@ static void test_device_class_and_ids(void) {
     CHECK_EQ(gc_usb_kind_by_id(0x3285, 0x0d16, &sony), GC_KIND_DS4);
     CHECK_EQ(sony, 0);
 
+    /* Native Sony controllers (DualSense, Edge, Access) must skip generic HID */
+    CHECK_EQ(gc_usb_is_sony_native(0x054c, 0x0ce6), 1);
+    CHECK_EQ(gc_usb_is_sony_native(0x054c, 0x0df2), 1);
+    CHECK_EQ(gc_usb_is_sony_native(0x054c, 0x0e5f), 1);
+    CHECK_EQ(gc_usb_is_sony_native(0x054c, 0x09cc), 0);
+    CHECK_EQ(gc_usb_is_sony_native(0x2dc8, 0x3105), 0);
+
     /* Arbitrary unknown VID:PID is NOT guessed as DS4 */
     CHECK_EQ(gc_usb_kind_by_id(0x1234, 0x5678, &sony), GC_KIND_NONE);
     CHECK_EQ(sony, 0);
