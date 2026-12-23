@@ -283,7 +283,6 @@ struct slot {
     struct gc_guide guide;
     struct rate_meter rate;
     struct rumble_state rumble;
-    int streaming;
     int raw_left;
     unsigned rx_5s;
     long rx_5s_at;
@@ -617,6 +616,7 @@ static void inject(struct slot *s, long now) {
         p.buttons &= SCE_PAD_BUTTON_CROSS;
         p.analogButtons.l2 = 0;
         p.analogButtons.r2 = 0;
+        memset(&p.touchData, 0, sizeof p.touchData);   /* must not scroll the page */
     }
     scePadVirtualDeviceInsertData(s->pad, &p);
     s->last_inject = now;
@@ -1581,16 +1581,13 @@ static int slot_poll(struct slot *s, long now) {
         handle_report(s, now);
     }
     rate_meter_tick(&s->rate, now);
-    if (s->id.kind == GC_KIND_XINPUT && s->rate.hz >= 50) s->streaming = 1;
     if (g_debug) tester_tick_5s(s, now);
     if (pad_silence_closes(s->id.kind) && now - s->last_rx > PAD_SILENCE_CLOSE_MS) {
         slot_close(s, "no reports for 5 s", "Lost signal, reconnecting");
         return 0;
     }
     if (s->pad >= 0 && s->have_state) {
-        int want_neutral = pad_should_neutralize(s->id.kind, s->last_rx, now) ||
-                           (s->id.kind == GC_KIND_XINPUT && s->streaming &&
-                            s->last_rx > 0 && now - s->last_rx >= PAD_NEUTRALIZE_MS);
+        int want_neutral = pad_should_neutralize(s->id.kind, s->last_rx, now);
         if (!s->neutralized && want_neutral) {
             input_neutral(&s->in);
             s->neutralized = 1;
@@ -1634,11 +1631,12 @@ size_t gc_status_json(char *buf, size_t size) {
         const struct slot *s = &g_slots[i];
         if (!s->used) continue;
         PUT("%s{\"slot\":%d,\"id\":\"%s\",\"kind\":\"%s\",\"hz\":%u,\"profile\":\"%s\",\"switch\":%d,\"nintendo\":%d,"
-            "\"vid\":\"%04x\",\"pid\":\"%04x\",\"pad\":%d,\"buttons\":%u,\"lx\":%u,\"ly\":%u,\"rx\":%u,\"ry\":%u,\"lt\":%u,\"rt\":%u}",
+            "\"vid\":\"%04x\",\"pid\":\"%04x\",\"pad\":%d,\"buttons\":%u,\"lx\":%u,\"ly\":%u,\"rx\":%u,\"ry\":%u,\"lt\":%u,\"rt\":%u,\"swipes\":%u,\"swipe\":%u}",
             first ? "" : ",", i + 1, s->ident, ops_of(s->id.kind)->name, (unsigned)s->rate.hz,
             s->profile, s->id.kind == GC_KIND_SWITCH, s->nintendo,
             s->id.vid, s->id.pid, s->pad >= 0, (unsigned)s->in.buttons,
-            s->in.lx, s->in.ly, s->in.rx, s->in.ry, s->in.lt, s->in.rt);
+            s->in.lx, s->in.ly, s->in.rx, s->in.ry, s->in.lt, s->in.rt,
+            s->combo.sw_finger, s->combo.sw_last);
         first = 0;
     }
     const char *names[PROFILES_MAX];
