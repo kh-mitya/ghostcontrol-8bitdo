@@ -5,7 +5,7 @@
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-PS5%20payload-003791)
 ![Tested](https://img.shields.io/badge/tested-PS5%20Slim%20FW%2012.60-success)
-![Version](https://img.shields.io/badge/version-0.8-informational)
+![Version](https://img.shields.io/badge/version-0.8.1-informational)
 
 A lightweight rework of [GhostControl](https://github.com/StonedModder/Ghostcontrol-PS5-USB-Controller-Patcher) by StonedModder.
 Built to be small, quiet, and safe next to the other payloads you run. The console sees a virtual DualSense for each
@@ -88,7 +88,7 @@ The built-in **Default** profile. Everything except the shortcuts below can be r
 | Menu | Options |
 | Xbox / Guide | PS |
 | **View + Menu** together (selectable) | Touchpad click |
-| Hold **View** (selectable), flick the **right stick** | Touchpad swipe |
+| Hold **View** (selectable), flick the **right stick** | Touchpad swipe (off by default) |
 | Share (Series X\|S, GIP) / Capture (Switch) | Touchpad click |
 | **Menu + LB / RB** | Previous / Next profile |
 
@@ -106,7 +106,7 @@ Stick Y orientation is converted automatically for all protocols. If you also us
 - **Remapping:** click any PlayStation button row and press the physical button you want to assign. Several controller buttons can trigger the same PlayStation button (e.g. `Cross ← A + R3`). `Cross` is protected from being cleared empty so you cannot lock yourself out.
 - **Test buttons:** opens a clean live view showing every button you press while suppressing console browser shortcuts (Triangle, Circle, etc.).
 - **Leaving the page on PS5:** a single Circle press will not accidentally close the page — hold **Circle** (~1 s) to exit.
-- **Sticks & triggers:** swap sticks, invert any axis, dead zone per stick, LT / RT press point, View + Menu touchpad toggle.
+- **Sticks & triggers:** swap sticks, invert any axis, dead zone per stick, LT / RT press point, touchpad click combo and its buttons, touchpad swipe (off by default; while on, a held swipe button reaches the game about 0.4 s later).
 - **Profiles:** shared across all controllers, stored as plain text in `/data/ghostpad/profiles/<Name>.ini` and `/data/ghostpad/controllers/<id>.ini`. **Default** is read-only; **Apply** updates the active profile, **Save as new profile** picks the next free symbol (*Bolt, Leaf, Drop, Heart, Moon, Sun, …*). Switch profiles anytime with **Menu + LB / RB**.
 
 ## Installation
@@ -124,12 +124,12 @@ Requires a jailbroken PS5 with a payload loader. Developed and tested on **PS5 S
 
 ### Manual
 
-1. Download `GC_v0.8_8bitdo.elf` from [Releases](../../releases). Keep the filename so Payload Manager recognizes the name and version.
+1. Download `GC_v0.8.1_8bitdo.elf` from [Releases](../../releases). Keep the filename so Payload Manager recognizes the name and version.
 2. Upload it in Payload Manager (port `8084`), or send it to an ELF loader (port `9021`):
    ```bash
-   nc -q0 <ps5-ip> 9021 < GC_v0.8_8bitdo.elf
+   nc -q0 <ps5-ip> 9021 < GC_v0.8.1_8bitdo.elf
    ```
-3. A notification *"GhostControl — v0.8 started"* appears, and on first start a *GhostControl 8BitDo* tile appears in **Media**.
+3. A notification *"GhostControl — v0.8.1 started"* appears, and on first start a *GhostControl 8BitDo* tile appears in **Media**.
 
 ## Usage
 
@@ -187,7 +187,7 @@ Logs are written to `/data/ghostpad/ghostcontrol-8bitdo.log` (capped at 1 MB; pr
 
 ## Building
 
-Requires the [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk).
+Requires the [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) **v0.50 or newer**: with an older one the payload may exit silently on FW 13.60.
 
 ```bash
 export PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk

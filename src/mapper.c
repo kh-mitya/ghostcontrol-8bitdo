@@ -37,7 +37,7 @@ void mapper_defaults(struct gc_profile *p) {
     memset(p, 0, sizeof(*p));
     memcpy(p->map, map, sizeof(map));
     p->touch_combo = 1;
-    p->touch_swipe = 1;
+    p->touch_swipe = 0;             /* opt-in: it delays a held swipe button */
     p->swipe_button = GI_VIEW;
     p->trigger_threshold = 6;
     p->rumble = 1;

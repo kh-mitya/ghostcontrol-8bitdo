@@ -201,6 +201,8 @@ static void test_view_stick_swipe(void) {
     ScePadData out;
 
     mapper_defaults(&p);
+    CHECK_EQ(p.touch_swipe, 0);     /* opt-in */
+    p.touch_swipe = 1;
     memset(&c, 0, sizeof c);
     memset(&in, 0, sizeof in);
     in.lx = in.ly = in.rx = in.ry = 128;
